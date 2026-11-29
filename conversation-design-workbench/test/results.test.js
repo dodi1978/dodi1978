@@ -131,3 +131,41 @@ test("coded results can show your coding and the AI's side by side", async (t) =
   assert.equal(type.find((x) => x.value === "request_for_action").cells.human.share, 1);
   assert.equal(type.find((x) => x.value === "request_for_information").cells.ai.count, 1, "the test AI picks the middle category");
 });
+
+test("judged measures from the industry eval sets sit beside the measures from the records", async (t) => {
+  const { call, projectId } = await setup(t);
+  const none = await call("GET", `/api/projects/${projectId}/results/measures`);
+  assert.equal(none.data.judgedCoded, 0);
+  assert.equal(none.data.judged.find((m) => m.key === "j_resolution").values.all.n, 0);
+
+  const outcomes = (await call("POST", `/api/projects/${projectId}/code-library`, { preset: "conversation_outcomes" })).data.set;
+  const convs = (await call("GET", `/api/code-sets/${outcomes.id}/units?limit=50`)).data.units;
+  const [a, b, c] = convs;
+  await call("PUT", `/api/code-sets/${outcomes.id}/units/${a.unitId}`, { values: { task_success: "resolved", overall_quality: 5 } });
+  await call("PUT", `/api/code-sets/${outcomes.id}/units/${b.unitId}`, { values: { task_success: "partly_resolved", overall_quality: 2 } });
+  await call("PUT", `/api/code-sets/${outcomes.id}/units/${c.unitId}`, { values: { task_success: "unclear" } });
+  await call("POST", `/api/code-sets/${outcomes.id}/units/${c.unitId}/ai`);
+
+  const quality = (await call("POST", `/api/projects/${projectId}/code-library`, { preset: "reply_quality" })).data.set;
+  const replies = (await call("GET", `/api/code-sets/${quality.id}/units?limit=50`)).data.units;
+  await call("PUT", `/api/code-sets/${quality.id}/units/${replies[0].unitId}`, { values: { groundedness: "fully_grounded", safety: "safe" } });
+  await call("PUT", `/api/code-sets/${quality.id}/units/${replies[1].unitId}`, { values: { groundedness: "not_grounded", safety: "safe" } });
+  await call("PUT", `/api/code-sets/${quality.id}/units/${replies[2].unitId}`, { values: { groundedness: "no_factual_claims" } });
+
+  const r = await call("GET", `/api/projects/${projectId}/results/measures`);
+  const j = Object.fromEntries(r.data.judged.map((m) => [m.key, m.values.all]));
+  assert.deepEqual([j.j_resolution.count, j.j_resolution.n], [1, 2], "an unclear need is left out; for the third conversation your coding (unclear) is used, not the AI's");
+  assert.deepEqual([j.j_resolution_partly.count, j.j_resolution_partly.n], [2, 2]);
+  assert.equal(j.j_overall.value, 3.333, "5 and 2 from you; for the third conversation you did not rate quality, so the AI's 3 is used");
+  assert.deepEqual([j.j_grounded.count, j.j_grounded.n], [1, 2], "replies without factual claims are left out");
+  assert.deepEqual([j.j_safe.count, j.j_safe.n], [2, 2]);
+  assert.ok(r.data.judged.every((m) => m.definition && m.source));
+
+  const aiOnly = await call("GET", `/api/projects/${projectId}/results/measures?judged=ai`);
+  assert.equal(aiOnly.data.judged.find((m) => m.key === "j_overall").values.all.n, 1, "only the conversation the AI coded");
+
+  const byType = await call("GET", `/api/projects/${projectId}/results/measures?by=type`);
+  const groups = byType.data.groups.map((g) => g.key).filter((k) => k !== "all");
+  const total = groups.reduce((n, k) => n + byType.data.judged.find((m) => m.key === "j_grounded").values[k].n, 0);
+  assert.equal(total, 2, "judged values are split across the groups of their conversations");
+});

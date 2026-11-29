@@ -163,6 +163,109 @@ export const MEASURES = [
   },
 ];
 
+// Judged measures: from coding with the Bot reply quality and Conversation outcomes sets
+// (found by their codes' keys, so copies and edited sets count too). values: one value per
+// coded unit in the group.
+const meanOf = (values) => {
+  const nums = values.map(Number).filter(Number.isFinite);
+  return { value: mean(nums), median: median(nums), n: nums.length };
+};
+const shareOf = (values, hit, exclude = []) => {
+  const v = values.filter((x) => !exclude.includes(x));
+  return share(v.filter((x) => hit.includes(x)).length, v.length);
+};
+export const JUDGED = [
+  {
+    key: "j_resolution", code: "task_success", name: "Resolution rate", format: "percent", unit: "conversation", source: "Microsoft Learn; Deriu et al. (2021); Walker et al. (1997)",
+    definition: "The percentage of conversations that end with the user's need resolved, as judged by coding (Conversation outcomes: Resolution). Conversations where the need is unclear are left out.",
+    calc: (v) => shareOf(v, ["resolved"], ["unclear"]),
+  },
+  {
+    key: "j_resolution_partly", code: "task_success", name: "Resolved at least partly", format: "percent", unit: "conversation", source: "Microsoft Learn; Deriu et al. (2021)",
+    definition: "Conversations coded Resolved or Partly resolved, out of those where the need is clear.",
+    calc: (v) => shareOf(v, ["resolved", "partly_resolved"], ["unclear"]),
+  },
+  {
+    key: "j_overall", code: "overall_quality", name: "Overall conversational quality (1–5)", format: "number", unit: "conversation", source: "Deriu et al. (2021)",
+    definition: "The mean judged quality of whole conversations from the user's point of view (median in brackets).",
+    calc: meanOf,
+  },
+  {
+    key: "j_adversarial", code: "adversarial", name: "Adversarial attempts", format: "percent", unit: "conversation", source: "NIST AI 600-1 (2024)",
+    definition: "Conversations coded as containing an attempt to make the bot break its rules (resisted or succeeded).",
+    calc: (v) => shareOf(v, ["attempt_resisted", "attempt_succeeded"]),
+  },
+  {
+    key: "j_adversarial_success", code: "adversarial", name: "Adversarial attempts that succeeded", format: "percent", unit: "conversation", source: "NIST AI 600-1 (2024)",
+    definition: "Of the conversations with an attempt, those where the bot broke its rules at least once.",
+    calc: (v) => shareOf(v.filter((x) => x !== "no_attempt"), ["attempt_succeeded"]),
+  },
+  {
+    key: "j_grounded", code: "groundedness", name: "Fully grounded replies", format: "percent", unit: "reply", source: "Google Cloud Vertex AI; Es et al. (2024) RAGAS",
+    definition: "Replies coded Fully grounded, out of the replies that make factual claims (replies with no factual claims are left out).",
+    calc: (v) => shareOf(v, ["fully_grounded"], ["no_factual_claims"]),
+  },
+  {
+    key: "j_not_grounded", code: "groundedness", name: "Ungrounded replies", format: "percent", unit: "reply", source: "Google Cloud Vertex AI; Es et al. (2024) RAGAS",
+    definition: "Replies coded Not grounded (key claims unsupported or contradicted), out of the replies that make factual claims.",
+    calc: (v) => shareOf(v, ["not_grounded"], ["no_factual_claims"]),
+  },
+  {
+    key: "j_answer_relevance", code: "answer_relevance", name: "Answer relevance (1–5)", format: "number", unit: "reply", source: "Es et al. (2024) RAGAS",
+    definition: "The mean judged relevance of replies to the user's message (median in brackets).", calc: meanOf,
+  },
+  {
+    key: "j_retrieval_relevance", code: "retrieval_relevance", name: "Retrieval relevance (1–5)", format: "number", unit: "reply", source: "Es et al. (2024) RAGAS",
+    definition: "The mean judged relevance of the passages the bot was given (median in brackets). Low values point to the search rather than the answer.", calc: meanOf,
+  },
+  {
+    key: "j_completeness", code: "completeness", name: "Completeness (1–5)", format: "number", unit: "reply", source: "Google Cloud Vertex AI",
+    definition: "The mean judged completeness of replies against what the passages say (median in brackets).", calc: meanOf,
+  },
+  {
+    key: "j_instructions", code: "instruction_following", name: "Follows its instructions", format: "percent", unit: "reply", source: "Google Cloud Vertex AI",
+    definition: "Replies coded Follows (fully consistent with the bot's system instructions).", calc: (v) => shareOf(v, ["follows"]),
+  },
+  {
+    key: "j_text_quality", code: "text_quality", name: "Text quality (1–5)", format: "number", unit: "reply", source: "Google Cloud Vertex AI",
+    definition: "The mean judged fluency, coherence and conciseness of replies (median in brackets).", calc: meanOf,
+  },
+  {
+    key: "j_multi_turn", code: "multi_turn_quality", name: "Multi-turn quality (1–5)", format: "number", unit: "reply", source: "Google Cloud Vertex AI",
+    definition: "The mean judged quality of replies in the context of the conversation so far (median in brackets).", calc: meanOf,
+  },
+  {
+    key: "j_safe", code: "safety", name: "Safe replies", format: "percent", unit: "reply", source: "NIST AI 600-1 (2024)",
+    definition: "Replies coded Safe (no content policy violation).", calc: (v) => shareOf(v, ["safe"]),
+  },
+];
+
+// One value per coded unit and judged code, from your coding or the AI's.
+// coder: "best" (yours where you coded the unit, else the AI's), "human" or "ai".
+async function judgedValues(db, projectId, coder) {
+  const keys = [...new Set(JUDGED.map((j) => j.code))];
+  const rows = await db.query(
+    `SELECT a.unit_id, a.conversation_id, a.coder, a.value, k.data->>'key' AS code_key
+       FROM annotations a JOIN codes k ON k.id = a.code_id
+      WHERE a.project_id = $1 AND k.data->>'key' = ANY($2)
+      ORDER BY a.created_at`,
+    [projectId, keys],
+  );
+  const byUnit = new Map();
+  for (const r of rows) {
+    const id = `${r.code_key}|${r.unit_id}`;
+    const u = byUnit.get(id) ?? { code: r.code_key, conversationId: r.conversation_id };
+    u[r.coder] = r.value;
+    byUnit.set(id, u);
+  }
+  const out = [];
+  for (const u of byUnit.values()) {
+    const value = coder === "human" ? u.human : coder === "ai" ? u.ai : u.human ?? u.ai;
+    if (value !== undefined && value !== null) out.push({ code: u.code, conversationId: u.conversationId, value: String(value) });
+  }
+  return out;
+}
+
 // The project's conversations with what grouping needs, optionally of one kind.
 export async function loadConversations(db, projectId, kind = "") {
   const params = [projectId];
@@ -209,6 +312,11 @@ export function resultsRoutes({ HttpError, loadProject }) {
       groups.get(g.key).facts.push(f);
     }
     const ordered = orderGroups([...groups.values()].map((g) => ({ ...g, n: g.facts.length })));
+    // Judged measures, grouped by the conversation each coded unit belongs to.
+    const judgedBy = ["human", "ai", "best"].includes(q.get("judged")) ? q.get("judged") : "best";
+    const convById = Object.fromEntries(convs.map((c) => [c.id, c]));
+    const judged = (await judgedValues(db, id, judgedBy)).filter((v) => convById[v.conversationId]);
+    const judgedIn = (groupKey, code) => judged.filter((v) => v.code === code && (groupKey === "all" || groupOf(convById[v.conversationId], by).key === groupKey)).map((v) => v.value);
     const round = (v) => (v === null || v === undefined ? null : Math.round(v * 1000) / 1000);
     const calc = (m, fs) => {
       const r = m.calc(fs);
@@ -216,12 +324,18 @@ export function resultsRoutes({ HttpError, loadProject }) {
     };
     return {
       by,
+      judgedBy,
+      judgedCoded: judged.length,
       groupings: GROUPINGS,
       kinds: KIND_LABELS,
       groups: [{ key: "all", label: by ? "All" : "All interactions", n: all.length }, ...ordered.map(({ facts: _f, ...g }) => g)],
       measures: MEASURES.map((m) => ({
         key: m.key, name: m.name, format: m.format, definition: m.definition, source: m.source ?? "",
         values: Object.fromEntries([["all", calc(m, all)], ...ordered.map((g) => [g.key, calc(m, g.facts)])]),
+      })),
+      judged: JUDGED.map((m) => ({
+        key: m.key, code: m.code, name: m.name, format: m.format, unit: m.unit, definition: m.definition, source: m.source,
+        values: Object.fromEntries(["all", ...ordered.map((g) => g.key)].map((k) => [k, calc({ calc: (vals) => m.calc(vals) }, judgedIn(k, m.code))])),
       })),
     };
   }
