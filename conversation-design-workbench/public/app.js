@@ -218,7 +218,51 @@ function setupNotices() {
 
 // ---------- overview ----------
 
-async function overviewTab(body, projectId, { project, counts, recent, usage }) {
+// The project's steps, in order, with where each one stands and a link to it.
+function projectSteps(projectId, counts, share) {
+  const n = (v, word) => plural(v, word);
+  const P = (path) => `#/p/${projectId}/${path}`;
+  return [
+    ["Study setup", [
+      { done: counts.documents > 0, title: "Add documents to the knowledge base", detail: counts.documents ? `${n(counts.documents, "document")}, ${counts.embedded} of ${counts.passages} passages indexed` : "The bot answers from these.", href: P("setup/rag") },
+      { done: counts.own_instructions > 0, title: "Write the bot's instructions and save a version", detail: counts.own_instructions ? `${n(counts.versions, "version")} saved` : "The bot still has the starting instructions.", href: P("setup/settings") },
+      { done: counts.questionnaires > 0, optional: true, title: "Put together a questionnaire", detail: counts.questionnaires ? n(counts.questionnaires, "questionnaire") : "For after the chat: BUS-11, SUS, UMUX-LITE items and your own questions.", href: P("setup/questionnaires") },
+      { done: share.enabled, optional: true, title: "Switch on the chat link for participants", detail: share.enabled ? `Switched on${share.questionnaire ? ", with a questionnaire" : ""}; ${n(counts.real_users, "real-user chat")} so far` : "Only if you collect chats with real users.", href: P("setup/chat") },
+    ]],
+    ["Interactions", [
+      { done: counts.personas > 0, optional: true, title: "Create personas", detail: counts.personas ? n(counts.personas, "persona") : "Needed for simulated conversations.", href: P("interactions/create/personas") },
+      { done: counts.conversations > 0, title: "Create or collect interactions", detail: counts.conversations ? `${n(counts.conversations, "interaction")}${counts.real_users ? `, ${counts.real_users} with real users` : ""}` : "Simulate conversations, run test questions, chat yourself, write or import transcripts, or collect real users' chats.", href: counts.conversations ? P("interactions") : P("interactions/create/simulate") },
+    ]],
+    ["Analysis", [
+      { done: counts.code_sets > 0, title: "Choose or build code sets", detail: counts.code_sets ? n(counts.code_sets, "code set") : "From the library, your own library, a file, or start empty.", href: P("coding/codebook") },
+      { done: counts.coded_by_you > 0, title: "Code by hand", detail: counts.coded_by_you ? `${n(counts.coded_by_you, "item")} coded by you` : "Mark some as examples for the AI.", href: P("coding/hand") },
+      { done: counts.coded_by_ai > 0, optional: true, title: "Code with AI", detail: counts.coded_by_ai ? `${n(counts.coded_by_ai, "item")} coded by the AI` : "The AI codes with your definitions and examples.", href: P("coding/ai") },
+      { done: counts.coded_by_both > 0, optional: true, title: "Check agreement between you and the AI", detail: counts.coded_by_both ? `${n(counts.coded_by_both, "item")} coded by both` : "Code the same items by hand and by AI first.", href: P("results/agreement") },
+      { done: false, neutral: true, title: "Look at the results", detail: "Measures, coded results, agreement, find & read.", href: P("results/measures") },
+      { done: counts.exports > 0, optional: true, title: "Export", detail: counts.exports ? `${n(counts.exports, "export")} so far` : "Excel, CSV, NVivo, or the complete archive.", href: P("exports") },
+    ]],
+  ];
+}
+
+function stepsCard(projectId, counts, share) {
+  const groups = projectSteps(projectId, counts, share);
+  const all = groups.flatMap(([, list]) => list).filter((x) => !x.neutral);
+  const next = all.find((x) => !x.done && !x.optional);
+  return h("div", { class: "card steps-card" },
+    h("div", { class: "row" }, h("h2", { style: "margin:0" }, "Your project, step by step"), h("span", { class: "spacer" }),
+      h("span", { class: "small muted" }, `${all.filter((x) => x.done).length} of ${all.length} steps done`)),
+    next ? h("p", {}, "Next: ", h("a", { href: next.href }, next.title)) : h("p", { class: "muted" }, "All the main steps are done. Use Results and Exports for your analysis."),
+    h("div", { class: "steps-groups" }, groups.map(([name, list]) => h("div", { class: "steps-group" },
+      h("h3", {}, name),
+      h("ol", { class: "steps" }, list.map((x) => h("li", { class: `${x.done ? "is-done" : ""}${x.optional ? " is-optional" : ""}${x === next ? " is-next" : ""}${x.neutral ? " is-neutral" : ""}` },
+        h("span", { class: "step-mark", "aria-hidden": "true" }, x.done ? "✓" : x.neutral ? "→" : ""),
+        h("div", {},
+          h("a", { href: x.href }, x.title), x.optional ? h("span", { class: "small muted" }, " (optional)") : null,
+          h("div", { class: "small muted" }, x.done ? `Done: ${x.detail}` : x.detail),
+          h("span", { class: "visually-hidden" }, x.done ? "Done." : x.optional ? "Optional, not done." : "Not done yet.")))))))));
+}
+
+async function overviewTab(body, projectId, { project, counts, share, recent, usage }) {
   const name = h("input", { id: "p-name", value: project.name, maxlength: 200 });
   const description = h("textarea", { id: "p-desc", maxlength: 2000 }, project.description);
   const save = h("button", { class: "primary", type: "submit" }, "Save");
@@ -230,7 +274,8 @@ async function overviewTab(body, projectId, { project, counts, recent, usage }) 
   ];
   fill(body, 
     ...setupNotices(),
-    h("div", { class: "grid-4" }, stats.map(([v, l]) => h("div", { class: "stat" }, h("div", { class: "value" }, v), h("div", { class: "label" }, l)))),
+    stepsCard(projectId, counts, share ?? { enabled: false, questionnaire: false }),
+    h("div", { class: "grid-4", style: "margin-top:1rem" }, stats.map(([v, l]) => h("div", { class: "stat" }, h("div", { class: "value" }, v), h("div", { class: "label" }, l)))),
     h("div", { class: "grid-2", style: "margin-top:1rem" },
       h("form", { class: "card", onsubmit: async (e) => {
         e.preventDefault();
