@@ -754,11 +754,11 @@ function shareSettings(holder, projectId, versions, s, reload) {
     humanMessage: h("textarea", { id: "sh-human-msg", rows: 2 }, s.humanMessage),
     dailyLimit: h("input", { id: "sh-daily", type: "number", min: 1, max: 1000, value: s.dailyLimit }),
     maxMessages: h("input", { id: "sh-max", type: "number", min: 1, max: 100, value: s.maxMessages }),
-    questionnaire: h("select", { id: "sh-questionnaire" }, h("option", { value: "" }, "None")),
+    questionnaire: h("select", { id: "sh-questionnaire" }, h("option", { value: "" }, "No questionnaire")),
   };
   // The questionnaire after the chat: one of the project's saved questionnaires.
   api("GET", `/api/projects/${projectId}/questionnaires`).then(({ questionnaires }) => {
-    fill(f.questionnaire, h("option", { value: "" }, questionnaires.length ? "None" : "None (no questionnaires yet)"),
+    fill(f.questionnaire, h("option", { value: "" }, questionnaires.length ? "No questionnaire" : "No questionnaire (none created yet)"),
       questionnaires.map((q) => h("option", { value: q.id, selected: q.id === s.questionnaireId, disabled: !q.questions.length }, `${q.title} (${q.questions.length} question${q.questions.length === 1 ? "" : "s"})`)));
   }).catch(() => {});
   const save = h("button", { class: "primary", type: "submit" }, "Save settings");
@@ -794,7 +794,7 @@ function shareSettings(holder, projectId, versions, s, reload) {
       h("div", { class: "field" }, h("label", { for: "sh-consent-text" }, "Consent statement"), f.consentText),
       check(f.askRating, "Ask for a satisfaction rating (1–5) at the end"),
       h("div", { class: "field" }, h("label", { for: "sh-questionnaire" }, "Questionnaire after the chat"), f.questionnaire,
-        h("div", { class: "hint" }, "Shown after the rating. Create and edit questionnaires under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), ".")),
+        h("div", { class: "hint" }, "Shown after the rating; choose “No questionnaire” to end with the rating. Create and edit questionnaires under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), ".")),
       check(f.offerHuman, "Show a “Talk to a person” button", "Pressing it ends the chat and records an escalation."),
       h("div", { class: "field" }, h("label", { for: "sh-human-msg" }, "Message shown after “Talk to a person”"), f.humanMessage),
       h("div", { class: "grid-2" },

@@ -549,9 +549,9 @@ function simulatePanel(ctx) {
   updateMix();
   const start = h("button", { class: "primary", type: "submit" }, "Run simulation");
   // The questionnaire simulated users fill in at the end (optional).
-  const askQ = h("select", { id: "sim-q" }, h("option", { value: "" }, "None"));
+  const askQ = h("select", { id: "sim-q" }, h("option", { value: "" }, "No questionnaire"));
   api("GET", `/api/projects/${projectId}/questionnaires`).then(({ questionnaires }) => {
-    fill(askQ, h("option", { value: "" }, questionnaires.length ? "None" : "None (no questionnaires yet)"),
+    fill(askQ, h("option", { value: "" }, questionnaires.length ? "No questionnaire" : "No questionnaire (none created yet)"),
       questionnaires.map((q) => h("option", { value: q.id, disabled: !q.questions.length }, `${q.title} (${q.questions.length} question${q.questions.length === 1 ? "" : "s"})`)));
   }).catch(() => {});
   return h("form", { onsubmit: async (e) => {
@@ -591,7 +591,7 @@ function simulatePanel(ctx) {
         h("div", {}, h("label", { for: "sc-misread" }, "User misreads a reply"), scen.misread),
         h("div", {}, h("label", {}, "Normal conversations"), h("div", { class: "mix-normal" }, normal), mixNote))),
     h("div", { class: "field" }, h("label", { for: "sim-q" }, "Questionnaire the simulated users fill in at the end, in character"), askQ,
-      h("div", { class: "hint" }, "One more AI call per conversation. Create questionnaires under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), ".")),
+      h("div", { class: "hint" }, "Choose “No questionnaire” to skip it; otherwise one more AI call per conversation. Create questionnaires under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), ".")),
     h("p", { class: "hint" }, "Each user message takes two AI calls (the user, then your bot), plus one for the satisfaction rating at the end. Watch the cost on the Overview page; you can stop a run at any time and continue it later."),
     start);
 }
