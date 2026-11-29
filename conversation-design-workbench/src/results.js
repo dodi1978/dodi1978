@@ -243,7 +243,7 @@ export const JUDGED = [
 ];
 
 // One value per coded unit and judged code, from your coding or the AI's.
-// coder: "best" (yours where you coded the unit, else the AI's), "human" or "ai".
+// coder: "human" (your coding) or "ai".
 async function judgedValues(db, projectId, coder) {
   const keys = [...new Set(JUDGED.map((j) => j.code))];
   const rows = await db.query(
@@ -262,7 +262,7 @@ async function judgedValues(db, projectId, coder) {
   }
   const out = [];
   for (const u of byUnit.values()) {
-    const value = coder === "human" ? u.human : coder === "ai" ? u.ai : u.human ?? u.ai;
+    const value = coder === "ai" ? u.ai : u.human;
     if (value !== undefined && value !== null) out.push({ code: u.code, conversationId: u.conversationId, value: String(value) });
   }
   return out;
@@ -353,7 +353,7 @@ export function resultsRoutes({ HttpError, loadProject }) {
     }
     const ordered = orderGroups([...groups.values()].map((g) => ({ ...g, n: g.facts.length })));
     // Judged measures, grouped by the conversation each coded unit belongs to.
-    const judgedBy = ["human", "ai", "best"].includes(q.get("judged")) ? q.get("judged") : "best";
+    const judgedBy = q.get("judged") === "ai" ? "ai" : "human";
     const convById = Object.fromEntries(convs.map((c) => [c.id, c]));
     const judged = (await judgedValues(db, id, judgedBy)).filter((v) => convById[v.conversationId]);
     const project = await loadProject(db, id);

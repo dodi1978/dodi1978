@@ -8,7 +8,7 @@ const TYPES = [["", "All types"], ["real", "Real users"], ["simulated", "Simulat
 const TYPE_LABEL = Object.fromEntries(TYPES.slice(1));
 const GROUPINGS = [["", "No comparison"], ["type", "Type of interaction"], ["origin", "Real users vs created in the workbench"], ["persona", "Persona"], ["version", "Bot version"], ["run", "Run"]];
 const UNIT_SHORT = { user: "user messages", bot: "bot replies", pair: "bot replies (with the user message)", conversation: "whole conversations" };
-const CODERS = [["best", "Mine; the AI's where I haven't coded"], ["human", "Only mine"], ["ai", "Only the AI's"]];
+const CODERS = [["human", "Only my coding"], ["ai", "Only the AI's coding"]];
 
 const query = () => new URLSearchParams(location.hash.split("?")[1] || "");
 const go = (projectId, part, params) => {
@@ -53,10 +53,10 @@ async function measuresPage(body, projectId) {
   const params = query();
   const by = params.get("by") ?? "";
   const kind = params.get("kind") ?? "";
-  const judgedBy = params.get("judged") ?? "best";
-  const data = await api("GET", `/api/projects/${projectId}/results/measures?${new URLSearchParams([["by", by], ["kind", kind], ["judged", judgedBy === "best" ? "" : judgedBy]].filter(([, v]) => v))}`);
+  const judgedBy = params.get("judged") === "ai" ? "ai" : "human";
+  const data = await api("GET", `/api/projects/${projectId}/results/measures?${new URLSearchParams([["by", by], ["kind", kind], ["judged", judgedBy === "human" ? "" : judgedBy]].filter(([, v]) => v))}`);
   const groups = data.groups;
-  const nav = (changes) => go(projectId, "measures", new URLSearchParams(Object.entries({ by, kind, judged: judgedBy === "best" ? "" : judgedBy, ...changes })));
+  const nav = (changes) => go(projectId, "measures", new URLSearchParams(Object.entries({ by, kind, judged: judgedBy === "human" ? "" : judgedBy, ...changes })));
   const basis = (m) => (m.unit === "reply" || ["fallback", "latency", "bot_length"].includes(m.key) ? "reply" : m.key === "user_length" ? "message" : m.key.startsWith("csat") ? "rating" : m.key.startsWith("q_") ? "questionnaire" : "conversation");
 
   const row = (m) => h("tr", {},
@@ -75,7 +75,7 @@ async function measuresPage(body, projectId) {
     }));
   const section = (title, note) => h("tr", { class: "section-row" }, h("th", { scope: "colgroup", colspan: groups.length + 1 }, h("strong", {}, title), note ? h("span", { class: "small muted" }, ` – ${note}`) : null));
   const judgedNote = data.judgedCoded
-    ? { best: "your coding, and the AI's for anything you have not coded", human: "only your coding", ai: "only the AI's coding" }[judgedBy]
+    ? { human: "your coding", ai: "the AI's coding" }[judgedBy]
     : null;
   const judgedRows = data.judgedCoded
     ? data.judged.map(row)
@@ -94,7 +94,7 @@ async function measuresPage(body, projectId) {
         field("rm-by", "Compare by", select("rm-by", GROUPINGS, by, (v) => nav({ by: v }))),
         field("rm-kind", "Interactions", select("rm-kind", TYPES, kind, (v) => nav({ kind: v })))),
       h("div", { class: "grid-2" },
-        field("rm-judged", "Judged measures use", select("rm-judged", [["best", "My coding; the AI's where I haven't coded"], ["human", "Only my coding"], ["ai", "Only the AI's coding"]], judgedBy, (v) => nav({ judged: v === "best" ? "" : v }))),
+        field("rm-judged", "Judged measures use", select("rm-judged", CODERS, judgedBy, (v) => nav({ judged: v === "human" ? "" : v }))),
         h("div")),
       h("p", { class: "small muted" }, "Two kinds of measure from the Conversation Design Evals list. Measures from the records are calculated from what the app records (no coding needed): what happened. Judged measures come from coding with the Bot reply quality and Conversation outcomes sets: how good it was. Each value shows what it is based on: percentages show the count and the number it is out of; other values show the mean, the median in brackets, and n.")),
     h("div", { class: "card" },
@@ -130,7 +130,7 @@ async function codesPage(body, projectId) {
   const set = sets.find((s) => s.id === params.get("set")) ?? sets.find((s) => s.humanUnits || s.aiUnits) ?? sets[0];
   const level = set.levels?.includes(params.get("level")) ? params.get("level") : set.appliesTo;
   const by = params.get("by") ?? "";
-  const coder = params.get("coder") ?? (by ? "best" : "both");
+  const coder = ["human", "ai", "both"].includes(params.get("coder")) ? params.get("coder") : by ? "human" : "both";
   const kind = params.get("kind") ?? "";
   const usedOnly = params.get("used") === "1";
   const state = { set: set.id, level: set.levels?.length > 1 ? level : "", by, coder, kind, used: usedOnly ? "1" : "" };
@@ -165,7 +165,7 @@ async function codesPage(body, projectId) {
 
   const both = coder === "both";
   const coderSel = field("rc-coder", "Whose coding", select("rc-coder", [["both", "Mine and the AI's, side by side"], ...CODERS], coder, (v) => nav({ coder: v, by: v === "both" ? "" : by })));
-  const bySel = field("rc-by", "Compare by", select("rc-by", GROUPINGS, both ? "" : by, (v) => nav({ by: v, coder: v && coder === "both" ? "best" : coder })));
+  const bySel = field("rc-by", "Compare by", select("rc-by", GROUPINGS, both ? "" : by, (v) => nav({ by: v, coder: v && coder === "both" ? "human" : coder })));
   const levelSel = set.levels?.length > 1 ? field("rc-level", "Units", select("rc-level", set.levels.map((l) => [l, UNIT_SHORT[l]]), level, (v) => nav({ level: v }))) : null;
   const coded = (key) => groups.find((g) => g.key === key)?.coded ?? 0;
   const summary = both
@@ -181,7 +181,7 @@ async function codesPage(body, projectId) {
       levelSel ? h("div", { class: "grid-2" }, field("rc-kind", "Interactions", select("rc-kind", TYPES, kind, (v) => nav({ kind: v }))), h("div")) : null,
       h("p", {}, h("strong", {}, summary)),
       h("div", { class: "row" },
-        h("p", { class: "small muted", style: "margin:0; flex:1" }, `For each code: how many coded ${unitWord} have each category, and the percentage of the ${unitWord} coded with that code. ${both ? "Your coding and the AI's are shown side by side; choose “Compare by” to compare groups instead." : coder === "best" ? "Your coding is used, and the AI's coding for units you have not coded." : ""} A superior category's total includes its subordinate categories. Click a category to read those units.`),
+        h("p", { class: "small muted", style: "margin:0; flex:1" }, `For each code: how many coded ${unitWord} have each category, and the percentage of the ${unitWord} coded with that code. ${both ? "Your coding and the AI's are shown side by side; choose “Compare by” to compare groups instead." : coder === "ai" ? "Only the AI's coding is counted." : "Only your coding is counted."} A superior category's total includes its subordinate categories. Click a category to read those units.`),
         h("label", { class: "check small used-only" }, h("input", { type: "checkbox", checked: usedOnly, onchange: (e) => nav({ used: e.target.checked ? "1" : "" }) }), " Only show categories that were used"))),
     anyCoded ? cards : h("div", { class: "card empty" },
       h("p", {}, `Nothing in “${set.name}” has been coded yet${kind ? " in these interactions" : ""}.`),
