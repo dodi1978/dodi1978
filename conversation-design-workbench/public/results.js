@@ -53,15 +53,17 @@ async function measuresPage(body, projectId) {
   const params = query();
   const by = params.get("by") ?? "";
   const kind = params.get("kind") ?? "";
-  const data = await api("GET", `/api/projects/${projectId}/results/measures?${new URLSearchParams([["by", by], ["kind", kind]].filter(([, v]) => v))}`);
+  const judgedBy = params.get("judged") ?? "best";
+  const data = await api("GET", `/api/projects/${projectId}/results/measures?${new URLSearchParams([["by", by], ["kind", kind], ["judged", judgedBy === "best" ? "" : judgedBy]].filter(([, v]) => v))}`);
   const groups = data.groups;
-  const nav = (changes) => go(projectId, "measures", new URLSearchParams(Object.entries({ by, kind, ...changes })));
+  const nav = (changes) => go(projectId, "measures", new URLSearchParams(Object.entries({ by, kind, judged: judgedBy === "best" ? "" : judgedBy, ...changes })));
+  const basis = (m) => (m.unit === "reply" || ["fallback", "latency", "bot_length"].includes(m.key) ? "reply" : m.key === "user_length" ? "message" : m.key.startsWith("csat") ? "rating" : "conversation");
 
-  const rows = data.measures.map((m) => h("tr", {},
+  const row = (m) => h("tr", {},
     h("th", { scope: "row" }, h("a", { href: `#m-${m.key}`, class: "measure-name" }, m.name)),
     groups.map((g) => {
       const v = m.values[g.key];
-      const tip = `${m.name}, ${g.label}: based on ${plural(v.n, m.key === "fallback" || m.key === "latency" || m.key === "bot_length" ? "reply" : m.key === "user_length" ? "message" : m.key.startsWith("csat") ? "rating" : "conversation")}`;
+      const tip = `${m.name}, ${g.label}: based on ${plural(v.n, basis(m))}`;
       if (m.format === "percent") {
         return shareCell(v.value, h("span", {}, h("strong", {}, pct(v.value)), h("span", { class: "n" }, v.n ? ` ${v.count}/${v.n}` : " no data")), tip);
       }
@@ -70,24 +72,42 @@ async function measuresPage(body, projectId) {
         h("strong", {}, num(v.value)),
         v.median !== undefined && v.median !== null ? h("span", { class: "n" }, ` (${num(v.median)})`) : null,
         h("span", { class: "n block" }, v.n ? `n = ${v.n}` : "no data")));
-    })));
+    }));
+  const section = (title, note) => h("tr", { class: "section-row" }, h("th", { scope: "colgroup", colspan: groups.length + 1 }, h("strong", {}, title), note ? h("span", { class: "small muted" }, ` – ${note}`) : null));
+  const judgedNote = data.judgedCoded
+    ? { best: "your coding, or the AI's where you have not coded", human: "your coding only", ai: "the AI's coding only" }[judgedBy]
+    : null;
+  const judgedRows = data.judgedCoded
+    ? data.judged.map(row)
+    : [h("tr", {}, h("td", { colspan: groups.length + 1, class: "small muted" },
+        "Nothing coded yet. Add the “Bot reply quality” and “Conversation outcomes” sets from the library (Coding → Codebook) and code interactions by hand or by AI; resolution, groundedness, relevance, safety and the other judged measures then appear here.",
+        " ", h("a", { href: `#/p/${projectId}/coding/codebook` }, "Go to Coding")))];
 
-  const definitions = h("dl", { class: "measure-defs" }, data.measures.flatMap((m) => [
+  const defs = (list) => list.flatMap((m) => [
     h("dt", { id: `m-${m.key}` }, m.name),
     h("dd", {}, m.definition, m.source ? h("span", { class: "muted" }, ` Source: ${m.source}.`) : null),
-  ]));
+  ]);
 
   fill(body, subtabs(projectId, "measures"),
     h("div", { class: "card" },
       h("div", { class: "grid-2" },
         field("rm-by", "Compare by", select("rm-by", GROUPINGS, by, (v) => nav({ by: v }))),
         field("rm-kind", "Interactions", select("rm-kind", TYPES, kind, (v) => nav({ kind: v })))),
-      h("p", { class: "small muted" }, "Standard measures from the Conversation Design Evals list, calculated from the conversations' records: no coding needed. Not every kind of interaction records everything (for example, imported transcripts have no response times), so each value shows what it is based on. Percentages show the count and the number it is out of; other values show the mean, the median in brackets, and n. For measures that need judgement, such as resolution or groundedness, code the interactions and see Coded results.")),
+      h("div", { class: "grid-2" },
+        field("rm-judged", "Judged measures use", select("rm-judged", [["best", "Your coding, else the AI's"], ["human", "Your coding only"], ["ai", "The AI's coding only"]], judgedBy, (v) => nav({ judged: v === "best" ? "" : v }))),
+        h("div")),
+      h("p", { class: "small muted" }, "Two kinds of measure from the Conversation Design Evals list. Measures from the records are calculated from what the app records (no coding needed): what happened. Judged measures come from coding with the Bot reply quality and Conversation outcomes sets: how good it was. Each value shows what it is based on: percentages show the count and the number it is out of; other values show the mean, the median in brackets, and n.")),
     h("div", { class: "card" },
       h("div", { class: "table-wrap" }, h("table", { class: "results-table" },
         h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Measure"), groups.map((g) => h("th", { scope: "col", class: "num-cell" }, g.label, h("span", { class: "n block" }, plural(g.n, "interaction")))))),
-        h("tbody", {}, rows)))),
-    h("div", { class: "card" }, h("h2", {}, "How each measure is calculated"), definitions));
+        h("tbody", {},
+          section("From the records", "what happened"),
+          data.measures.map(row),
+          section("Judged (coded)", judgedNote ? `how good it was; ${judgedNote}` : "how good it was"),
+          judgedRows)))),
+    h("div", { class: "card" }, h("h2", {}, "How each measure is calculated"),
+      h("h3", {}, "From the records"), h("dl", { class: "measure-defs" }, defs(data.measures)),
+      h("h3", {}, "Judged (coded)"), h("dl", { class: "measure-defs" }, defs(data.judged))));
 }
 
 // ---------- coded results ----------
