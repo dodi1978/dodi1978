@@ -382,32 +382,31 @@ function spreadsheetImport(projectId, framework, reload) {
     h("div", { style: "margin-top:1rem" }, result));
 }
 
+// The ways to add personas (shown in the "Add personas" panel above the list).
 const PERSONA_PARTS = [
-  ["new", "Generate manually"],
-  ["starter", "Add starter set"],
-  ["generate", "Generate from brief"],
+  ["new", "Write one yourself"],
+  ["starter", "Starter set"],
+  ["generate", "Generate from a brief"],
   ["import", "Import a spreadsheet"],
-  ["created", "Created personas"],
 ];
 
 export async function personasTab(body, projectId, _overview, extra = []) {
-  const part = PERSONA_PARTS.find(([k]) => k === extra[0])?.[0];
-  if (!part) {
-    location.replace(`#/p/${projectId}/interactions/create/personas/new`);
-    return;
-  }
+  // One page: the personas, with an "Add personas" panel open when a way is chosen.
+  let part = PERSONA_PARTS.find(([k]) => k === extra[0])?.[0] ?? null;
   const [{ personas }, fw] = await Promise.all([
     api("GET", `/api/projects/${projectId}/personas`),
     api("GET", `/api/projects/${projectId}/framework`),
   ]);
   const framework = fw.framework;
+  if (!part && !personas.length && extra[0] !== "list") part = "starter";
   const reload = () => personasTab(body, projectId, _overview, extra).catch(fail);
-  // After adding personas, show them in the list.
+  const listHash = `#/p/${projectId}/interactions/create/personas`;
+  // After adding personas, close the panel and show them in the list.
   const showCreated = () => {
-    if (part === "created") reload();
-    else location.hash = `#/p/${projectId}/interactions/create/personas/created`;
+    if (location.hash === listHash) reload();
+    else location.hash = listHash;
   };
-  const subtabs = h("nav", { class: "subtabs", "aria-label": "Ways to add personas" },
+  const subtabs = h("nav", { class: "subtabs add-ways", "aria-label": "Ways to add personas" },
     PERSONA_PARTS.map(([k, label]) => h("a", { href: `#/p/${projectId}/interactions/create/personas/${k}`, class: k === part ? "active" : "", "aria-current": k === part ? "page" : null }, label)));
 
   let panel;
@@ -423,8 +422,7 @@ export async function personasTab(body, projectId, _overview, extra = []) {
       },
     });
     panel = h("div", { class: "card" },
-      h("h2", {}, "Generate manually"),
-      h("p", { class: "muted" }, "Personas are the simulated users who talk to your bot. Describe one yourself here; you can also add the starter set, generate personas from a brief, or import a spreadsheet."),
+      h("p", { class: "muted" }, "Describe a simulated user yourself."),
       form);
   } else if (part === "starter") {
     const { personas: starters } = await api("GET", `/api/projects/${projectId}/personas/starter`);
@@ -504,20 +502,28 @@ export async function personasTab(body, projectId, _overview, extra = []) {
       } }, "Delete")),
   ));
 
-  if (part === "created") {
-    fill(body, subtabs,
-      h("div", { class: "row", style: "margin-bottom:0.8rem" }, h("h2", { style: "margin:0" }, `Created personas (${personas.length})`), h("span", { class: "spacer" }),
-        exportMenu([
-          ["Personas and rapport framework (Excel)", `/api/projects/${projectId}/export/setup?part=personas`],
-          ["Personas (CSV)", `/api/projects/${projectId}/export/setup?part=personas&format=csv`],
-          ["Personas and framework (JSON)", `/api/projects/${projectId}/export/setup?part=personas&format=json`],
-        ])),
-      personas.length
-        ? h("div", { class: "persona-grid" }, cards)
-        : h("div", { class: "card empty" }, h("p", {}, "No personas yet."), h("p", { class: "small" }, "Write one under Generate manually, add the starter set, generate some from a brief, or import a spreadsheet.")));
-    return;
+  // The chosen way's form, inside the "Add personas" panel (without a card of its own).
+  if (panel) {
+    panel.classList.remove("card");
+    panel.querySelector(":scope > h2")?.remove();
   }
-  fill(body, subtabs, panel);
+  fill(body,
+    h("p", { class: "muted" }, "Personas are the simulated users who talk to your bot in simulated conversations."),
+    h("div", { class: "row", style: "margin-bottom:0.8rem" }, h("h2", { style: "margin:0" }, `Personas (${personas.length})`), h("span", { class: "spacer" }),
+      exportMenu([
+        ["Personas and rapport framework (Excel)", `/api/projects/${projectId}/export/setup?part=personas`],
+        ["Personas (CSV)", `/api/projects/${projectId}/export/setup?part=personas&format=csv`],
+        ["Personas and framework (JSON)", `/api/projects/${projectId}/export/setup?part=personas&format=json`],
+      ]),
+      part ? null : h("a", { class: "button primary", href: `#/p/${projectId}/interactions/create/personas/new` }, "+ Add personas")),
+    part ? h("section", { class: "card add-panel", "aria-label": "Add personas" },
+      h("div", { class: "row" }, h("h2", { style: "margin:0" }, "Add personas"), h("span", { class: "spacer" }),
+        personas.length ? h("a", { href: listHash }, "Close") : null),
+      subtabs,
+      panel) : null,
+    personas.length
+      ? h("div", { class: "persona-grid" }, cards)
+      : part ? null : h("div", { class: "card empty" }, h("p", {}, "No personas yet."), h("a", { class: "button", href: `#/p/${projectId}/interactions/create/personas/starter` }, "Add personas")));
 }
 
 // ---------- create interactions: four panels ----------
@@ -580,23 +586,28 @@ function simulatePanel(ctx) {
     h("p", { class: "muted" }, "An AI plays each persona and has a full conversation with your bot. Personas take turns in order: with 3 personas and 9 conversations, each has 3."),
     h("div", { class: "grid-2" },
       h("div", { class: "field" }, h("label", { for: "sim-version" }, "Bot version"), version),
-      h("div", { class: "field" }, h("label", { for: "sim-model" }, "Model playing the users"), model)),
+      h("div")),
     h("fieldset", { class: "field plain" }, h("legend", {}, "Personas"),
       h("div", { class: "check-list" }, personas.map((p, i) => h("label", { class: "check", for: `sim-p-${p.id}` }, boxes[i], ` ${p.name}`, p.adversarial ? h("span", { class: "badge danger" }, "adversarial") : null)))),
     h("div", { class: "grid-4" },
       h("div", { class: "field" }, h("label", { for: "sim-count" }, "Conversations"), count),
       h("div", { class: "field" }, h("label", { for: "sim-min" }, "At least (user messages)"), minTurns),
       h("div", { class: "field" }, h("label", { for: "sim-max" }, "At most (user messages)"), maxTurns),
-      h("div", { class: "field" }, h("label", { for: "sim-label" }, "Run name"), label)),
+      h("div")),
+    h("div", { class: "field" }, h("label", { for: "sim-q" }, "Questionnaire the simulated users fill in at the end, in character"), askQ,
+      h("div", { class: "hint" }, "Choose “No questionnaire” to skip it; otherwise one more AI call per conversation. Create questionnaires under ", h("a", { href: `#/p/${projectId}/setup/questionnaires` }, "Study setup → Questionnaires"), ".")),
+    h("details", { class: "more-options" },
+      h("summary", {}, "More options", h("span", { class: "small muted" }, " – scenario mix, the model playing the users, run name")),
+      h("div", { class: "grid-2" },
+        h("div", { class: "field" }, h("label", { for: "sim-model" }, "Model playing the users"), model),
+        h("div", { class: "field" }, h("label", { for: "sim-label" }, "Run name"), label)),
     h("fieldset", { class: "field plain" }, h("legend", {}, "Scenario mix"),
       h("p", { class: "hint", style: "margin-top:0" }, "How many of the conversations should include each event. They are spread at random across the personas, and the moment each happens is chosen at random within the conversation. Each conversation is recorded with its scenario, so you can later check whether your evals spot them."),
       h("div", { class: "grid-4" },
         h("div", {}, h("label", { for: "sc-human" }, "User asks for a human"), scen.askHuman),
         h("div", {}, h("label", { for: "sc-giveup" }, "User gives up partway"), scen.giveUp, h("div", { class: "hint" }, "Leaves without a word.")),
         h("div", {}, h("label", { for: "sc-misread" }, "User misreads a reply"), scen.misread),
-        h("div", {}, h("label", {}, "Normal conversations"), h("div", { class: "mix-normal" }, normal), mixNote))),
-    h("div", { class: "field" }, h("label", { for: "sim-q" }, "Questionnaire the simulated users fill in at the end, in character"), askQ,
-      h("div", { class: "hint" }, "Choose “No questionnaire” to skip it; otherwise one more AI call per conversation. Create questionnaires under ", h("a", { href: `#/p/${projectId}/setup/questionnaires` }, "Questionnaires"), ".")),
+        h("div", {}, h("label", {}, "Normal conversations"), h("div", { class: "mix-normal" }, normal), mixNote)))),
     h("p", { class: "hint" }, "Each user message takes two AI calls (the user, then your bot), plus one for the satisfaction rating at the end. Watch the cost on the Overview page; you can stop a run at any time and continue it later."),
     start);
 }

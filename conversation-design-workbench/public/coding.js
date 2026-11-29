@@ -6,6 +6,12 @@ const PARTS = [["codebook", "Codebook"], ["hand", "Code by hand"], ["ai", "AI co
 // Agreement is shown under Results, with the other results of coding.
 export const RESULTS_PARTS = [["measures", "Measures"], ["codes", "Coded results"], ["agreement", "Agreement"], ["find", "Find & read"]];
 const UNIT_SHORT = { user: "user messages", bot: "bot replies", pair: "bot replies (with the user message)", conversation: "whole conversations" };
+// What was coded, counted in words: "3 user messages", "1 bot reply", "2 conversations".
+const UNIT_WORDS = { user: ["user message", "user messages"], bot: ["bot reply", "bot replies"], pair: ["bot reply", "bot replies"], conversation: ["conversation", "conversations"] };
+export function countUnits(unit, n) {
+  const [one, many] = UNIT_WORDS[unit] ?? ["item", "items"];
+  return `${n} ${n === 1 ? one : many}`;
+}
 const TYPE_FILTER = [["", "All types"], ["real", "Real users"], ["simulated", "Simulated"], ["single_question", "Test questions"], ["live", "Test chats"], ["written", "Written"], ["imported", "Imported"]];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -187,7 +193,7 @@ function codePicker(set, keys, onChange) {
   const summary = keys ? `${keys.length} of ${set.codes.length} codes` : `all ${set.codes.length} codes`;
   return h("details", { class: "code-picker", open: Boolean(keys) || undefined },
     h("summary", {}, h("strong", {}, "Codes to use: "), summary),
-    h("p", { class: "hint" }, "Choose which codes to work on. Your other codes on the same units are kept. Codes that another chosen code depends on are included automatically."),
+    h("p", { class: "hint" }, "Choose which codes to work on. Your other codes on the same messages are kept. Codes that another chosen code depends on are included automatically."),
     h("div", { class: "row", style: "margin-bottom:0.4rem" },
       h("button", { type: "button", class: "link-button small", onclick: () => onChange(null) }, "All codes"),
       h("button", { type: "button", class: "link-button small", onclick: () => { boxes.forEach((b) => (b.querySelector("input").checked = false)); } }, "Clear")),
@@ -299,7 +305,7 @@ async function codebookPage(body, projectId, sets, setId) {
     h("div", { class: "row" }, h("a", { class: "set-title", href: `#/p/${projectId}/coding/codebook/${s.id}` }, s.name), h("span", { class: "spacer" }),
       s.inLibrary ? h("span", { class: "badge", title: "A copy is in the library for other projects." }, "in library") : null,
       h("span", { class: `badge unit-${s.appliesTo}` }, unitsLabel(s))),
-    h("p", { class: "small muted" }, `${plural(s.codes.length, "code")} · you have coded ${plural(s.humanUnits, "unit")}${s.examples ? ` (${s.examples} as examples)` : ""} · the AI has coded ${plural(s.aiUnits, "unit")}`),
+    h("p", { class: "small muted" }, `${plural(s.codes.length, "code")} · you have coded ${countUnits(s.levels?.length > 1 ? "" : s.appliesTo, s.humanUnits)}${s.examples ? ` (${s.examples} as examples)` : ""} · the AI has coded ${countUnits(s.levels?.length > 1 ? "" : s.appliesTo, s.aiUnits)}`),
     h("div", { class: "row" },
       h("a", { class: "button", href: `#/p/${projectId}/coding/codebook/${s.id}` }, "Edit codes"),
       h("a", { class: "button", href: `#/p/${projectId}/coding/hand/${s.id}` }, "Code by hand"),
@@ -361,7 +367,7 @@ async function codebookPage(body, projectId, sets, setId) {
   const name = h("input", { id: "ns-name", placeholder: "e.g. Emotion in user messages", maxlength: 200 });
   const applies = h("select", { id: "ns-applies" }, Object.entries(UNIT_SHORT).map(([k, l]) => h("option", { value: k }, l[0].toUpperCase() + l.slice(1))));
   const create = h("button", { type: "submit" }, "Create empty code set");
-  const newForm = h("form", { class: "card", onsubmit: async (e) => {
+  const newForm = h("form", { class: "add-form", onsubmit: async (e) => {
     e.preventDefault();
     const done = busy(create, "Creating…");
     try {
@@ -372,8 +378,7 @@ async function codebookPage(body, projectId, sets, setId) {
       done();
     }
   } },
-    h("h2", {}, "Your own code set"),
-    h("p", { class: "muted" }, "Start an empty code set and add your own codes. A code set applies to one kind of unit."),
+    h("p", { class: "muted" }, "Start an empty code set and add your own codes."),
     h("div", { class: "grid-2" }, h("div", { class: "field" }, h("label", { for: "ns-name" }, "Name"), name), h("div", { class: "field" }, h("label", { for: "ns-applies" }, "Codes apply to"), applies)),
     create);
 
@@ -393,21 +398,41 @@ async function codebookPage(body, projectId, sets, setId) {
       done();
     }
   } }, "Import");
-  const importCard = h("div", { class: "card" },
-    h("h2", {}, "Import a code set file"),
-    h("p", { class: "muted" }, "A code set exported from the Workbench (Exports → Code sets → Workbench file), for example one a colleague shared with you. It is added to this project as a new code set, without any coding."),
+  const importCard = h("div", { class: "add-form" },
+    h("p", { class: "muted" }, "A code set file exported from the Workbench (.json; Exports → Code sets → Workbench file), for example one a colleague shared with you. It is added to this project as a new code set, without any coding."),
     h("div", { class: "row" }, h("label", { class: "visually-hidden", for: "cs-import" }, "Code set file"), fileInput, importBtn));
+  // One "Add a code set" panel with the four ways: the ready-made library, your own
+  // library, a file, or an empty set. The choice is kept in the address (?add=…).
+  const ADD_WAYS = [["library", "From the library"], ["mine", `From your library (${mine.length})`], ["file", "From a file"], ["empty", "Start empty"]];
+  const addParam = query().get("add");
+  const addWay = ADD_WAYS.some(([k]) => k === addParam) ? addParam : sets.length ? null : "library";
+  const setAdd = (way) => {
+    const p = query();
+    if (way) p.set("add", way);
+    else p.delete("add");
+    location.hash = `#/p/${projectId}/coding/codebook${[...p].length ? `?${p}` : ""}`;
+  };
+  const addContent = {
+    library: [h("p", { class: "muted" }, "Ready-made code sets. Adding one copies it into this project, where you can change anything."), h("div", { class: "persona-grid" }, readyMade)],
+    mine: [h("p", { class: "muted" }, "Code sets you saved to your library from any project (“Save to library” on a code set)."),
+      mine.length ? h("div", { class: "persona-grid" }, mine) : h("p", { class: "muted small" }, "None yet. Use “Save to library” on one of your code sets to make it available to all your projects.")],
+    file: [importCard],
+    empty: [newForm],
+  };
+  const addPanel = addWay
+    ? h("section", { class: "card add-panel", "aria-label": "Add a code set" },
+      h("div", { class: "row" }, h("h2", { style: "margin:0" }, "Add a code set"), h("span", { class: "spacer" }),
+        sets.length ? h("button", { class: "link-button", onclick: () => setAdd(null) }, "Close") : null),
+      h("nav", { class: "subtabs add-ways", "aria-label": "Ways to add a code set" },
+        ADD_WAYS.map(([k, l]) => h("a", { href: "#", class: k === addWay ? "active" : "", "aria-current": k === addWay ? "page" : null, onclick: (e) => { e.preventDefault(); setAdd(k); } }, l))),
+      addContent[addWay])
+    : null;
   fill(body, subtabs(projectId, "codebook"),
-    h("h2", { class: "section-title", style: "margin-top:0" }, `Code sets in this project (${sets.length})`),
-    sets.length ? h("div", { class: "set-list" }, setCards) : h("p", { class: "muted" }, "No code sets yet. Add one from the library below, or create your own."),
-    h("h2", { class: "section-title" }, "Library"),
-    h("p", { class: "muted" }, "Adding a code set copies it into this project, where you can change anything."),
-    h("h3", {}, `Your code sets (${mine.length})`),
-    mine.length ? h("div", { class: "persona-grid" }, mine) : h("p", { class: "muted small" }, "None yet. Use “Save to library” on one of your code sets to make it available to all your projects."),
-    h("h3", {}, "Ready-made"),
-    h("div", { class: "persona-grid" }, readyMade),
-    newForm,
-    importCard);
+    h("div", { class: "row", style: "margin-bottom:0.6rem" },
+      h("h2", { class: "section-title", style: "margin:0" }, `Code sets in this project (${sets.length})`), h("span", { class: "spacer" }),
+      addWay ? null : h("button", { class: "primary", onclick: () => setAdd("library") }, "+ Add a code set")),
+    addPanel,
+    sets.length ? h("div", { class: "set-list" }, setCards) : null);
 }
 
 function codeSummary(code, codes) {
@@ -479,9 +504,11 @@ async function setEditor(body, projectId, setId) {
       set.source ? h("p", { class: "small muted" }, h("em", {}, set.source)) : null,
       h("div", { class: "field" }, h("label", { for: "se-name" }, "Name"), name),
       h("div", { class: "field" }, h("label", { for: "se-desc" }, "Description"), description, h("div", { class: "hint" }, "Shown to the AI as the introduction to the coding scheme.")),
-      h("div", { class: "grid-2" },
-        h("div", { class: "field" }, h("label", { for: "se-model" }, "AI coder model"), model),
-        h("div", { class: "field" }, h("label", { for: "se-effort" }, "AI coder effort"), effort, h("div", { class: "hint" }, "Higher effort may code more carefully, but is slower and costs more."))),
+      h("details", { class: "more-options" },
+        h("summary", {}, "More options", h("span", { class: "small muted" }, ` – the AI coder (now ${state.session.models.find((m) => m.id === set.ai.model)?.label ?? set.ai.model}, ${set.ai.effort} effort)`)),
+        h("div", { class: "grid-2" },
+          h("div", { class: "field" }, h("label", { for: "se-model" }, "AI coder model"), model),
+          h("div", { class: "field" }, h("label", { for: "se-effort" }, "AI coder effort"), effort, h("div", { class: "hint" }, "Higher effort may code more carefully, but is slower and costs more.")))),
       h("div", { class: "row" }, saveSet, h("span", { class: "spacer" }),
         set.inLibrary ? h("span", { class: "small muted" }, `In the library (saved ${new Date(set.inLibrary.savedAt).toLocaleDateString()})`) : null,
         h("button", { type: "button", onclick: () => saveToLibrary(set, reload) }, set.inLibrary ? "Update in library" : "Save to library"))),
@@ -668,15 +695,18 @@ function codeEditor(set, code, reload) {
     code && code.version >= 1 ? h("p", { class: "hint" }, "Changing the name, definition, type, categories, scale, condition or instructions makes a new version of the code. Existing coding is kept, and Agreement compares only coding done with the same version.") : null,
     h("div", { class: "grid-2" }, h("div", { class: "field" }, h("label", { for: "ce-name" }, "Name"), name), h("div", { class: "field" }, h("label", { for: "ce-type" }, "Result type"), type)),
     h("div", { class: "field" }, h("label", { for: "ce-def" }, "Definition"), definition),
-    h("div", { class: "field" }, h("label", { for: "ce-unit" }, "Coded on"), unitSel,
-      h("div", { class: "hint" }, "Choose another unit to code this once per whole conversation (or per message) in the same set. Coding, AI coding and Agreement then show each unit separately.")),
     optionsBox,
     scaleBox,
-    parents.length ? h("div", { class: "field" }, h("label", { for: "ce-cond" }, "Applies"), condParent, condValues) : null,
     h("div", { class: "field" },
       h("div", { class: "row label-row" }, h("label", { for: "ce-instr" }, "Instructions for the AI coder"), h("span", { class: "spacer" }), draft),
       instructions,
       h("div", { class: "hint" }, "“Draft with AI” writes decision rules and borderline cases from your definition and categories (a few pence). Check and edit the draft: it is used for AI coding once you save the code.")),
+    // Rarely needed: a condition, and coding on another unit than the set's.
+    h("details", { class: "more-options", open: c.condition || (c.unit && c.unit !== set.appliesTo) ? true : undefined },
+      h("summary", {}, "More options", h("span", { class: "small muted" }, " – when the code applies; coding it on another unit")),
+      parents.length ? h("div", { class: "field" }, h("label", { for: "ce-cond" }, "Applies"), condParent, condValues) : null,
+      h("div", { class: "field" }, h("label", { for: "ce-unit" }, "Coded on"), unitSel,
+        h("div", { class: "hint" }, "Choose another unit to code this once per whole conversation (or per message) in the same set. Coding, AI coding and Agreement then show each unit separately."))),
     h("div", { class: "field" }, h("label", { for: "ce-memo" }, "Your notes on this code"), memo, h("div", { class: "hint" }, "For you only: not shown to the AI, and changing them does not make a new version of the code.")),
     h("div", { class: "row end" }, h("button", { type: "button", onclick: () => holder.remove() }, "Cancel"), save));
   return holder;
@@ -755,7 +785,7 @@ async function handPage(body, projectId, sets, set) {
   const unitId = params.get("unit") || list.units[0]?.unitId;
   const pane = h("div", { class: "card code-pane" });
   const unitList = h("div", { class: "card unit-list" },
-    h("div", { class: "small muted", style: "margin-bottom:0.4rem" }, `${plural(list.total, "unit")}`),
+    h("div", { class: "small muted", style: "margin-bottom:0.4rem" }, countUnits(set.appliesTo, list.total)),
     list.units.length
       ? list.units.map((u) => h("a", {
           class: `unit-item ${u.unitId === unitId ? "active" : ""}`,
@@ -787,7 +817,7 @@ async function handPage(body, projectId, sets, set) {
   }
   const unit = list.units.find((u) => u.unitId === unitId) ?? (await api("GET", `/api/code-sets/${set.id}/units?unitId=${encodeURIComponent(unitId)}&level=${set.appliesTo}`)).units[0];
   if (!unit) {
-    fill(pane, h("p", {}, "That unit is not available."));
+    fill(pane, h("p", {}, "That item is not available."));
     return;
   }
   const { messages } = await api("GET", `/api/conversations/${unit.conversationId}`);
@@ -936,7 +966,7 @@ async function aiPage(body, projectId, sets, set) {
     }
     try {
       const e = await api("POST", `/api/code-sets/${set.id}/estimate`, { count: n, unitId: units[0].unitId, codeKeys, level: set.appliesTo });
-      estimateText.textContent = `Estimated cost: about $${e.costUsd.toFixed(2)} for ${plural(n, "unit")} with ${e.model}. The AI will see ${e.exampleCount} of your example${e.exampleCount === 1 ? "" : "s"}.`;
+      estimateText.textContent = `Estimated cost: about $${e.costUsd.toFixed(2)} for ${countUnits(set.appliesTo, n)} with ${e.model}. The AI will see ${e.exampleCount} of your example${e.exampleCount === 1 ? "" : "s"}.`;
     } catch {
       estimateText.textContent = "";
     }
@@ -989,7 +1019,7 @@ async function aiPage(body, projectId, sets, set) {
     };
     try {
       await Promise.all([worker(), worker(), worker()]);
-      toast(stop ? "Stopped." : `AI coding finished: ${plural(finished, "unit")}${failed ? `, ${failed} failed` : ""}.`, failed ? "error" : "");
+      toast(stop ? "Stopped." : `AI coding finished: ${countUnits(set.appliesTo, finished)}${failed ? `, ${failed} failed` : ""}.`, failed ? "error" : "");
     } catch (err) {
       fail(err);
     }
@@ -1003,7 +1033,7 @@ async function aiPage(body, projectId, sets, set) {
       h("p", { class: "small" }, `AI coder: ${state.session.models.find((m) => m.id === set.ai.model)?.label ?? set.ai.model}, effort ${set.ai.effort}. `, h("a", { href: `#/p/${projectId}/coding/codebook/${set.id}` }, "Change")),
       filterBar(projectId, "ai", set, params, [["not_coded_by_ai", "Not yet coded by the AI (with these codes)"], ["coded_by_me", "Coded by me (to compare with the AI)"], ["", "All (re-code)"]]),
       codePicker(set, keys, (k) => go(projectId, "ai", set.id, withCodes(params, k))),
-      h("p", {}, h("strong", {}, plural(total, "unit")), " match."),
+      h("p", {}, h("strong", {}, countUnits(set.appliesTo, total)), " match."),
       h("div", { class: "row" }, h("div", { class: "field", style: "max-width:160px;margin:0" }, h("label", { for: "ai-count" }, "How many to code"), count), start),
       estimateText,
       set.examples ? null : h("p", { class: "notice warn small" }, "You have not marked any examples yet. The AI will code from the definitions alone. For better agreement, code some units yourself and tick “Use as an example for the AI”.")),
@@ -1017,7 +1047,7 @@ function kappaCell(r) {
   if (r.kappa === null || r.kappa === undefined) return h("span", { class: "muted" }, r.type === "comment" ? "not applicable" : "–");
   const cls = r.kappa > 0.6 ? "ok" : r.kappa > 0.4 ? "warn" : "danger";
   return h("span", {}, h("span", { class: `badge ${cls}` }, r.kappa.toFixed(2)), " ", h("span", { class: "small muted" }, r.interpretation + (r.weighted ? " (weighted)" : r.meanOverOptions ? " (mean over categories)" : "")),
-    r.n < 20 ? h("div", { class: "small muted" }, "Few units: treat with caution.") : null);
+    r.n < 20 ? h("div", { class: "small muted" }, "Few items: treat with caution.") : null);
 }
 
 async function agreementPage(body, projectId, sets, set) {
@@ -1083,12 +1113,12 @@ async function agreementPage(body, projectId, sets, set) {
     ])),
     h("div", { class: "card" },
       setPicker(sets, set.id, (id) => go(projectId, "agreement", id)),
-      h("p", {}, h("strong", {}, plural(data.unitsCodedByBoth, "unit")), " coded by both you and the AI."),
+      h("p", {}, h("strong", {}, countUnits(set.appliesTo, data.unitsCodedByBoth)), " coded by both you and the AI."),
       h("p", { class: "small muted" }, "Cohen's kappa corrects agreement for chance. Scales use weighted kappa (near-misses count partly); multi-choice codes are compared category by category. Labels follow Landis & Koch (1977): slight, fair, moderate, substantial, almost perfect. For conditional codes, whether the code applies at all is part of the comparison."),
       data.unitsCodedByBoth
         ? h("div", { class: "table-wrap" }, h("table", { class: "agreement" },
             h("thead", {}, h("tr", {}, h("th", {}, "Code"), h("th", {}, "Units"), h("th", {}, "Agreement"), h("th", {}, "Cohen's kappa"), h("th", {}, "Disagreements"))),
             h("tbody", {}, rows.flat())))
-        : h("p", { class: "notice" }, "Code some units yourself (Code by hand) and have the AI code the same units (AI coding, “Coded by me”), then come back here.")));
+        : h("p", { class: "notice" }, `Code some ${UNIT_WORDS[set.appliesTo]?.[1] ?? "items"} yourself (Code by hand) and have the AI code the same ones (AI coding, “Coded by me”), then come back here.`)));
 }
 

@@ -590,3 +590,5 @@ a.button.primary { background: var(--accent); color: var(--accent-text); border-
 .steps li.is-optional:not(.is-done) .step-mark { border-style: dashed; }
 .steps li.is-neutral .step-mark { border-color: var(--accent); color: var(--accent); }
 @media (max-width: 900px) { .steps-groups { grid-template-columns: 1fr; } }
+.add-panel { border-color: var(--accent); }
+.add-panel .add-ways { margin: 0.8rem 0; }
