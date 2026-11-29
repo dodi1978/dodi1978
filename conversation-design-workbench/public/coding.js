@@ -395,7 +395,7 @@ async function codebookPage(body, projectId, sets, setId) {
   } }, "Import");
   const importCard = h("div", { class: "card" },
     h("h2", {}, "Import a code set file"),
-    h("p", { class: "muted" }, "A code set exported from the Workbench (Results → Export → Code sets → Workbench file), for example one a colleague shared with you. It is added to this project as a new code set, without any coding."),
+    h("p", { class: "muted" }, "A code set exported from the Workbench (Exports → Code sets → Workbench file), for example one a colleague shared with you. It is added to this project as a new code set, without any coding."),
     h("div", { class: "row" }, h("label", { class: "visually-hidden", for: "cs-import" }, "Code set file"), fileInput, importBtn));
   fill(body, subtabs(projectId, "codebook"),
     h("h2", { class: "section-title", style: "margin-top:0" }, `Code sets in this project (${sets.length})`),

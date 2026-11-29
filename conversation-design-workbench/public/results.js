@@ -122,7 +122,7 @@ async function measuresPage(body, projectId) {
           section(chosenQ ? `Questionnaire: ${chosenQ.title}${chosenQ.deleted ? " (deleted)" : ""}` : "Questionnaires", data.questionnairesReturned ? `what people said afterwards; answered in ${plural(data.questionnairesReturned, "conversation")}` : "what people said afterwards"),
           !data.questionnaires.length
             ? [h("tr", {}, h("td", { colspan: groups.length + 1, class: "small muted" },
-                "No questionnaires yet. Put one together under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), "; real users answer it after the chat, and simulated users can answer it in character."))]
+                "No questionnaires yet. Put one together under ", h("a", { href: `#/p/${projectId}/setup/questionnaires` }, "Questionnaires"), "; real users answer it after the chat, and simulated users can answer it in character."))]
             : !data.questionnairesReturned
               ? [h("tr", {}, h("td", { colspan: groups.length + 1, class: "small muted" }, "Nobody has answered this questionnaire yet (in these interactions)."))]
               : data.questionnaire.map(row))))),

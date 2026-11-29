@@ -1,7 +1,7 @@
 // Conversation Design Workbench: browser side. Plain JavaScript, no build step.
 
 import { state, h, api, toast, fail, when, money, plural, setCrumbs, fill, render, busy, confirmDialog, showDialog, passageView, messageView, exportMenu } from "./ui.js";
-import { interactionsTab, createTab } from "./interactions.js";
+import { interactionsTab, createTab, createNav } from "./interactions.js";
 import { resultsTab } from "./results.js";
 import { questionnairesTab } from "./questionnaire.js";
 import { exportsTab } from "./exports.js";
@@ -120,22 +120,37 @@ async function projectsPage() {
 
 const TABS = [
   ["overview", "Overview"],
-  ["design", "Chatbot design"],
-  ["chat", "Chat"],
-  ["questionnaires", "Questionnaires"],
-  ["create", "Create interactions"],
+  ["setup", "Study setup"],
   ["interactions", "Interactions"],
   ["coding", "Coding"],
   ["results", "Results"],
   ["exports", "Exports"],
 ];
 
-// Addresses from before the menu was reorganised still work.
-const MOVED = { documents: "design/rag", bot: "design/settings", simulate: "create", personas: "create/personas" };
+// Addresses from before the menu was reorganised still work: the new address, or null.
+function movedTo(tab, extra) {
+  const rest = (from) => (extra.slice(from).length ? `/${extra.slice(from).join("/")}` : "");
+  switch (tab) {
+    case "documents": return "setup/rag";
+    case "bot": return "setup/settings";
+    case "design": return `setup/${extra[0] === "settings" ? "settings" : "rag"}`;
+    case "chat":
+      if (extra[0] === "test") return `interactions/create/test${rest(1)}`;
+      if (extra[0] === "questionnaire") return "setup/questionnaires";
+      if (extra[0] && extra[0] !== "real") return `interactions/create/test${rest(0)}`;
+      return "setup/chat";
+    case "questionnaires": return `setup/questionnaires${rest(0)}`;
+    case "create": return `interactions/create${rest(0)}`;
+    case "simulate": return "interactions/create/simulate";
+    case "personas": return `interactions/create/personas${rest(0)}`;
+    default: return null;
+  }
+}
 
 async function projectPage(projectId, tab, extra) {
-  if (MOVED[tab]) {
-    location.replace(`#/p/${projectId}/${MOVED[tab]}${extra?.length ? `/${extra.join("/")}` : ""}`);
+  const moved = movedTo(tab, extra ?? []);
+  if (moved) {
+    location.replace(`#/p/${projectId}/${moved}${location.hash.includes("?") ? `?${location.hash.split("?")[1]}` : ""}`);
     return;
   }
   const data = await api("GET", `/api/projects/${projectId}`);
@@ -145,27 +160,54 @@ async function projectPage(projectId, tab, extra) {
     TABS.map(([key, label]) => h("a", { href: `#/p/${projectId}/${key}`, class: key === tab ? "active" : "", "aria-current": key === tab ? "page" : null }, label)));
   const body = h("div");
   render(h("h1", {}, project.name), tabs, body);
-  const pages = { overview: overviewTab, design: designTab, chat: chatTab, questionnaires: questionnairesTab, create: createTab, interactions: interactionsTab, coding: codingTab, results: resultsTab, exports: exportsTab };
+  const pages = { overview: overviewTab, setup: setupTab, interactions: interactionsArea, coding: codingTab, results: resultsTab, exports: exportsTab };
   await (pages[tab] ?? overviewTab)(body, projectId, data, extra);
 }
 
-// "Chatbot design": the knowledge base (RAG) and the bot's system settings.
-const DESIGN_PARTS = [["rag", "RAG"], ["settings", "System settings"]];
+// "Study setup": what you prepare before collecting data: the knowledge base, the bot's
+// settings, the chat link for participants, and the questionnaires.
+const SETUP_PARTS = [["rag", "Knowledge base"], ["settings", "Bot settings"], ["chat", "Participant chat"], ["questionnaires", "Questionnaires"]];
 
-async function designTab(body, projectId, data, extra = []) {
-  const part = DESIGN_PARTS.some(([k]) => k === extra[0]) ? extra[0] : "rag";
+async function setupTab(body, projectId, data, extra = []) {
+  const part = SETUP_PARTS.some(([k]) => k === extra[0]) ? extra[0] : "rag";
   const inner = h("div");
   fill(body,
-    h("nav", { class: "subtabs", "aria-label": "Chatbot design sections" },
-      DESIGN_PARTS.map(([key, label]) => h("a", { href: `#/p/${projectId}/design/${key}`, class: key === part ? "active" : "", "aria-current": key === part ? "page" : null }, label))),
-    h("div", { class: "row export-bar" }, h("span", { class: "spacer" }), exportMenu([
-      ["Chatbot (Excel)", `/api/projects/${projectId}/export/setup?part=bot`, "Bot versions and instructions, documents, knowledge base passages"],
-      ["Chatbot (JSON)", `/api/projects/${projectId}/export/setup?part=bot&format=json`],
-    ])),
+    h("nav", { class: "subtabs", "aria-label": "Study setup sections" },
+      SETUP_PARTS.map(([key, label]) => h("a", { href: `#/p/${projectId}/setup/${key}`, class: key === part ? "active" : "", "aria-current": key === part ? "page" : null }, label))),
+    part === "rag" || part === "settings"
+      ? h("div", { class: "row export-bar" }, h("span", { class: "spacer" }), exportMenu([
+        ["Chatbot (Excel)", `/api/projects/${projectId}/export/setup?part=bot`, "Bot versions and instructions, documents, knowledge base passages"],
+        ["Chatbot (JSON)", `/api/projects/${projectId}/export/setup?part=bot&format=json`],
+      ]))
+      : null,
     inner);
   if (part === "settings") await botTab(inner, projectId, data);
+  else if (part === "chat") await realChatTab(inner, projectId);
+  else if (part === "questionnaires") await questionnairesTab(inner, projectId, data, extra.slice(1));
   else await documentsTab(inner, projectId, data);
 }
+
+// "Interactions": all interactions, and the ways to create them (personas, simulations,
+// test questions, test chat, writing and importing).
+async function interactionsArea(body, projectId, data, extra = []) {
+  const creating = extra[0] === "create";
+  const inner = h("div");
+  fill(body,
+    h("nav", { class: "subtabs", "aria-label": "Interactions sections" },
+      [["", "All interactions"], ["create", "Create interactions"]].map(([key, label]) => h("a", {
+        href: `#/p/${projectId}/interactions${key ? `/${key}` : ""}`, class: (key === "create") === creating ? "active" : "", "aria-current": (key === "create") === creating ? "page" : null,
+      }, label))),
+    inner);
+  if (!creating) return interactionsTab(inner, projectId, data, extra);
+  if (extra[1] === "test") {
+    const testArea = h("div");
+    inner.classList.add("nested-tabs");
+    fill(inner, createNav(projectId, "test"), testArea);
+    return testChatTab(testArea, projectId, extra.slice(2));
+  }
+  return createTab(inner, projectId, data, extra.slice(1));
+}
+
 
 function setupNotices() {
   const notes = [];
@@ -455,7 +497,7 @@ async function botTab(body, projectId) {
       done();
     }
   } },
-    h("div", { class: "row" }, h("h2", { style: "margin:0" }, "System settings"), h("span", { class: "spacer" }), unsaved),
+    h("div", { class: "row" }, h("h2", { style: "margin:0" }, "Bot settings"), h("span", { class: "spacer" }), unsaved),
     h("p", { class: "muted" }, "Conversations always record which saved version answered, so you can compare versions on the same inputs later."),
     h("div", { class: "field" }, h("label", { for: "b-prompt" }, "System instructions"), fields.systemPrompt,
       h("div", { class: "hint" }, "Role, tone, scope, persona and rules. This is also the design specification for the instruction-following eval later.")),
@@ -501,7 +543,7 @@ async function botTab(body, projectId) {
             toast(`Loaded version ${v.versionNo} into the editor.`);
             form.scrollIntoView({ behavior: "smooth" });
           } }, "Load"),
-          h("a", { class: "link-button", href: `#/p/${projectId}/chat/test/new/${v.id}` }, "Test chat")))))))),
+          h("a", { class: "link-button", href: `#/p/${projectId}/interactions/create/test/new/${v.id}` }, "Test chat")))))))),
   );
 
   fill(body, ...setupNotices(), form, versionList);
@@ -510,29 +552,6 @@ async function botTab(body, projectId) {
 // ---------- test chat ----------
 
 // "Chat": two sub-tabs, chatting with real users through a link, and testing the bot yourself.
-const CHAT_PARTS = [["real", "Real user chat"], ["test", "Test chat"]];
-
-async function chatTab(body, projectId, overview, extra = []) {
-  const [part, ...rest] = extra;
-  if (part === "questionnaire") {
-    location.replace(`#/p/${projectId}/questionnaires`);
-    return;
-  }
-  if (part && !CHAT_PARTS.some(([k]) => k === part)) {
-    // Addresses from before the sub-tabs (…/chat/<conversation>) open in Test chat.
-    location.replace(`#/p/${projectId}/chat/test/${extra.join("/")}`);
-    return;
-  }
-  const current = part || "real";
-  const inner = h("div");
-  fill(body,
-    h("nav", { class: "subtabs", "aria-label": "Chat sections" },
-      CHAT_PARTS.map(([key, label]) => h("a", { href: `#/p/${projectId}/chat/${key}`, class: key === current ? "active" : "", "aria-current": key === current ? "page" : null }, label))),
-    inner);
-  if (current === "test") await testChatTab(inner, projectId, rest);
-  else await realChatTab(inner, projectId);
-}
-
 async function testChatTab(body, projectId, extra = []) {
   const [convParam, versionParam] = extra;
   const [{ conversations }, { versions }] = await Promise.all([
@@ -542,7 +561,7 @@ async function testChatTab(body, projectId, extra = []) {
 
   if (convParam === "new") {
     const { conversation } = await api("POST", `/api/projects/${projectId}/conversations`, { botVersionId: versionParam || versions[0]?.id });
-    location.replace(`#/p/${projectId}/chat/test/${conversation.id}`);
+    location.replace(`#/p/${projectId}/interactions/create/test/${conversation.id}`);
     return;
   }
 
@@ -551,10 +570,10 @@ async function testChatTab(body, projectId, extra = []) {
   const list = h("div", { class: "card conv-list" },
     h("label", { for: "chat-version", class: "small" }, "New chat with"),
     versionSelect,
-    h("button", { class: "primary new", style: "margin-top:0.5rem", onclick: () => (location.hash = `#/p/${projectId}/chat/test/new/${versionSelect.value}`) }, "Start new chat"),
+    h("button", { class: "primary new", style: "margin-top:0.5rem", onclick: () => (location.hash = `#/p/${projectId}/interactions/create/test/new/${versionSelect.value}`) }, "Start new chat"),
     h("hr", { style: "border:none;border-top:1px solid var(--border)" }),
     conversations.length
-      ? conversations.map((c) => h("a", { class: `conv-item ${c.id === convParam ? "active" : ""}`, href: `#/p/${projectId}/chat/test/${c.id}` },
+      ? conversations.map((c) => h("a", { class: `conv-item ${c.id === convParam ? "active" : ""}`, href: `#/p/${projectId}/interactions/create/test/${c.id}` },
           h("div", {}, c.title),
           h("div", { class: "meta" }, `v${c.versionNo ?? "?"} · ${plural(c.messageCount, "message")} · ${when(c.updatedAt)}`)))
       : h("p", { class: "muted small" }, "No conversations yet."),
@@ -569,7 +588,7 @@ async function testChatTab(body, projectId, extra = []) {
     return;
   }
   if (!convParam) {
-    location.replace(`#/p/${projectId}/chat/test/${selected}`);
+    location.replace(`#/p/${projectId}/interactions/create/test/${selected}`);
     return;
   }
   await conversationPane(pane, projectId, selected);
@@ -635,7 +654,7 @@ async function conversationPane(pane, projectId, conversationId) {
         if (!(await confirmDialog("Delete this conversation?"))) return;
         try {
           await api("DELETE", `/api/conversations/${conversationId}`);
-          location.hash = `#/p/${projectId}/chat/test`;
+          location.hash = `#/p/${projectId}/interactions/create/test`;
         } catch (err) {
           fail(err);
         }
@@ -806,7 +825,7 @@ function shareSettings(holder, projectId, versions, s, reload) {
       h("div", { class: "field" }, h("label", { for: "sh-consent-text" }, "Consent statement"), f.consentText),
       check(f.askRating, "Ask for a satisfaction rating (1–5) at the end"),
       h("div", { class: "field" }, h("label", { for: "sh-questionnaire" }, "Questionnaire after the chat"), f.questionnaire,
-        h("div", { class: "hint" }, "Shown after the rating; choose “No questionnaire” to end with the rating. Create and edit questionnaires under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), ".")),
+        h("div", { class: "hint" }, "Shown after the rating; choose “No questionnaire” to end with the rating. Create and edit questionnaires under ", h("a", { href: `#/p/${projectId}/setup/questionnaires` }, "Questionnaires"), ".")),
       check(f.offerHuman, "Show a “Talk to a person” button", "Pressing it ends the chat and records an escalation."),
       h("div", { class: "field" }, h("label", { for: "sh-human-msg" }, "Message shown after “Talk to a person”"), f.humanMessage),
       h("div", { class: "grid-2" },

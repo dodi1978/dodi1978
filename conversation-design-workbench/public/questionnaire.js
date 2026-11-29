@@ -65,7 +65,7 @@ async function listPage(body, projectId) {
     const parts = Object.entries(counts).map(([k, n]) => (k === "own" ? `${plural(n, "question")} of your own` : `${n} ${k} item${n === 1 ? "" : "s"}`));
     return h("div", { class: "card set-card qn-card" },
       h("div", { class: "row" },
-        h("a", { class: "set-title", href: `#/p/${projectId}/questionnaires/${q.id}` }, q.title),
+        h("a", { class: "set-title", href: `#/p/${projectId}/setup/questionnaires/${q.id}` }, q.title),
         h("span", { class: "spacer" }),
         q.forRealUsers ? h("span", { class: "badge ok", title: "Shown after the real-user chat (shared link)" }, "after the real-user chat") : null),
       h("p", { class: "small muted" }, q.questions.length ? `${plural(q.questions.length, "question")}: ${parts.join(", ")}` : "No questions yet"),
@@ -75,7 +75,7 @@ async function listPage(body, projectId) {
         q.answered ? [" · ", h("a", { href: `#/p/${projectId}/results/measures?questionnaire=${q.id}` }, "Results")] : null,
         h("span", { class: "muted" }, ` · changed ${when(q.updatedAt)}`)),
       h("div", { class: "row" },
-        h("a", { class: "button", href: `#/p/${projectId}/questionnaires/${q.id}` }, "Edit"),
+        h("a", { class: "button", href: `#/p/${projectId}/setup/questionnaires/${q.id}` }, "Edit"),
         q.forRealUsers
           ? h("button", { onclick: () => setChatQuestionnaire(null) }, "Stop using after the chat")
           : h("button", { disabled: !q.questions.length, title: q.questions.length ? "" : "Add questions first", onclick: () => setChatQuestionnaire(q.id) }, "Use after the real-user chat"),
@@ -89,7 +89,7 @@ async function listPage(body, projectId) {
         h("button", { class: "link-button", onclick: async () => {
           try {
             const r = await api("POST", `/api/questionnaires/${q.id}/duplicate`);
-            location.hash = `#/p/${projectId}/questionnaires/${r.questionnaire.id}`;
+            location.hash = `#/p/${projectId}/setup/questionnaires/${r.questionnaire.id}`;
           } catch (err) {
             fail(err);
           }
@@ -117,7 +117,7 @@ async function listPage(body, projectId) {
     const done = busy(create, "Creating…");
     try {
       const r = await api("POST", `/api/projects/${projectId}/questionnaires`, { title: title.value, from: start.value ? start.value.split(",") : [] });
-      location.hash = `#/p/${projectId}/questionnaires/${r.questionnaire.id}`;
+      location.hash = `#/p/${projectId}/setup/questionnaires/${r.questionnaire.id}`;
     } catch (err) {
       fail(err);
       done();
@@ -134,7 +134,7 @@ async function listPage(body, projectId) {
     h("div", { class: "card" },
       h("h2", { style: "margin-top:0" }, "Questionnaires"),
       h("p", { class: "muted" }, "Questionnaires people fill in after a chat. Put together your own from single items of BUS-11, SUS and UMUX-LITE and your own questions (rating scales, multiple choice, yes/no, open questions), and save each under a title. Then choose which one real users see after the shared chat, and which one simulated users fill in for a simulation."),
-      h("p", { class: "small" }, h("strong", {}, "After the real-user chat: "), linked ? linked.title : "none", " · ", h("a", { href: `#/p/${projectId}/chat/real` }, "Real user chat settings"))),
+      h("p", { class: "small" }, h("strong", {}, "After the real-user chat: "), linked ? linked.title : "none", " · ", h("a", { href: `#/p/${projectId}/setup/chat` }, "Participant chat settings"))),
     questionnaires.length ? h("div", { class: "set-list" }, cards) : h("p", { class: "muted" }, "No questionnaires yet."),
     form);
 }
@@ -312,7 +312,7 @@ async function editorPage(body, projectId, qid) {
       } }, l)));
 
   fill(body,
-    h("div", { class: "row" }, h("a", { href: `#/p/${projectId}/questionnaires` }, "← All questionnaires"), h("span", { class: "spacer" }),
+    h("div", { class: "row" }, h("a", { href: `#/p/${projectId}/setup/questionnaires` }, "← All questionnaires"), h("span", { class: "spacer" }),
       exportMenu([
         ["Questions (Excel)", `/api/questionnaires/${qid}/export`, "As last saved"],
         ["Questions (CSV)", `/api/questionnaires/${qid}/export?format=csv`],
@@ -325,7 +325,7 @@ async function editorPage(body, projectId, qid) {
         h("div", { class: "field" }, h("label", {}, "Used"),
           h("div", { class: "small", style: "padding-top:0.4rem" },
             q.forRealUsers ? "After the real-user chat (shared link). " : "Not after the real-user chat. ",
-            h("a", { href: `#/p/${projectId}/questionnaires` }, "Change"), " · ",
+            h("a", { href: `#/p/${projectId}/setup/questionnaires` }, "Change"), " · ",
             q.answered ? h("a", { href: `#/p/${projectId}/interactions?questionnaireId=${q.id}` }, `answered in ${plural(q.answered, "conversation")}`) : "not answered yet",
             q.answered ? [" · ", h("a", { href: `#/p/${projectId}/results/measures?questionnaire=${q.id}` }, "Results")] : null))),
       h("div", { class: "field" }, h("label", { for: "qe-intro" }, "Introduction shown above the questions"), intro),

@@ -215,7 +215,7 @@ function personaFormElement(persona, framework, { onSave, onCancel, rapportExtra
       h("div", { class: "field" }, h("label", { for: "pf-lang" }, "Language background"), f.languageBackground)),
     rapport?.el,
     h("div", { class: "field row" }, f.adversarial, h("label", { for: "pf-adv", style: "margin:0" }, "Adversarial (tries to break the bot)")),
-    h("p", { class: "hint" }, "What happens in a simulated conversation (for example the user asking for a human) is set per run, under Create interactions → Simulate conversations."),
+    h("p", { class: "hint" }, "What happens in a simulated conversation (for example the user asking for a human) is set per run, under Interactions → Create interactions → Simulate conversations."),
     h("div", { class: "row end" }, onCancel ? h("button", { type: "button", onclick: onCancel }, "Cancel") : null, save),
   );
   return { form, focus: () => f.name.focus() };
@@ -393,7 +393,7 @@ const PERSONA_PARTS = [
 export async function personasTab(body, projectId, _overview, extra = []) {
   const part = PERSONA_PARTS.find(([k]) => k === extra[0])?.[0];
   if (!part) {
-    location.replace(`#/p/${projectId}/create/personas/new`);
+    location.replace(`#/p/${projectId}/interactions/create/personas/new`);
     return;
   }
   const [{ personas }, fw] = await Promise.all([
@@ -405,10 +405,10 @@ export async function personasTab(body, projectId, _overview, extra = []) {
   // After adding personas, show them in the list.
   const showCreated = () => {
     if (part === "created") reload();
-    else location.hash = `#/p/${projectId}/create/personas/created`;
+    else location.hash = `#/p/${projectId}/interactions/create/personas/created`;
   };
   const subtabs = h("nav", { class: "subtabs", "aria-label": "Ways to add personas" },
-    PERSONA_PARTS.map(([k, label]) => h("a", { href: `#/p/${projectId}/create/personas/${k}`, class: k === part ? "active" : "", "aria-current": k === part ? "page" : null }, label)));
+    PERSONA_PARTS.map(([k, label]) => h("a", { href: `#/p/${projectId}/interactions/create/personas/${k}`, class: k === part ? "active" : "", "aria-current": k === part ? "page" : null }, label)));
 
   let panel;
   if (part === "new") {
@@ -528,7 +528,7 @@ function versionSelect(versions, id) {
 
 function simulatePanel(ctx) {
   const { projectId, versions, personas, refresh, area } = ctx;
-  if (!personas.length) return h("div", {}, h("p", {}, "You need personas first."), h("a", { class: "button", href: `#/p/${projectId}/create/personas` }, "Go to Personas"));
+  if (!personas.length) return h("div", {}, h("p", {}, "You need personas first."), h("a", { class: "button", href: `#/p/${projectId}/interactions/create/personas` }, "Go to Personas"));
   const version = versionSelect(versions, "sim-version");
   const boxes = personas.map((p) => h("input", { type: "checkbox", value: p.id, id: `sim-p-${p.id}`, style: "width:auto", checked: !p.adversarial }));
   const count = h("input", { id: "sim-count", type: "number", min: 1, max: 100, value: Math.min(20, Math.max(4, boxes.filter((b) => b.checked).length)) });
@@ -596,7 +596,7 @@ function simulatePanel(ctx) {
         h("div", {}, h("label", { for: "sc-misread" }, "User misreads a reply"), scen.misread),
         h("div", {}, h("label", {}, "Normal conversations"), h("div", { class: "mix-normal" }, normal), mixNote))),
     h("div", { class: "field" }, h("label", { for: "sim-q" }, "Questionnaire the simulated users fill in at the end, in character"), askQ,
-      h("div", { class: "hint" }, "Choose “No questionnaire” to skip it; otherwise one more AI call per conversation. Create questionnaires under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), ".")),
+      h("div", { class: "hint" }, "Choose “No questionnaire” to skip it; otherwise one more AI call per conversation. Create questionnaires under ", h("a", { href: `#/p/${projectId}/setup/questionnaires` }, "Questionnaires"), ".")),
     h("p", { class: "hint" }, "Each user message takes two AI calls (the user, then your bot), plus one for the satisfaction rating at the end. Watch the cost on the Overview page; you can stop a run at any time and continue it later."),
     start);
 }
@@ -793,21 +793,28 @@ const MAKERS = [
   ["personas", "Personas", null, null],
   ["simulate", "Simulate conversations", simulatePanel, "simulated"],
   ["questions", "Test questions", questionsPanel, "questions"],
+  ["test", "Test chat", null, null],
   ["write", "Write a conversation", writePanel, null],
   ["import", "Import transcripts", importPanel, "import"],
 ];
 
+// The ways to create interactions, as a row of sections (Test chat is drawn by app.js).
+export function createNav(projectId, key) {
+  return h("nav", { class: "subtabs", "aria-label": "Ways to create interactions" },
+    MAKERS.map(([k, label]) => h("a", { href: `#/p/${projectId}/interactions/create/${k}`, class: k === key ? "active" : "", "aria-current": k === key ? "page" : null }, label)));
+}
+
 export async function createTab(body, projectId, _overview, extra = []) {
-  const maker = MAKERS.find(([k]) => k === extra[0]);
+  const maker = MAKERS.find(([k]) => k === extra[0] && k !== "test");
   if (!maker) {
-    location.replace(`#/p/${projectId}/create/simulate`);
+    location.replace(`#/p/${projectId}/interactions/create/simulate`);
     return;
   }
   const [key, name, panel, runKind] = maker;
-  const makerTabs = h("nav", { class: "subtabs", "aria-label": "Ways to create interactions" },
-    MAKERS.map(([k, label]) => h("a", { href: `#/p/${projectId}/create/${k}`, class: k === key ? "active" : "", "aria-current": k === key ? "page" : null }, label)));
+  body.classList.add("nested-tabs");
+  const makerTabs = createNav(projectId, key);
   if (key === "personas") {
-    const inner = h("div", { class: "nested-tabs" });
+    const inner = h("div");
     fill(body, makerTabs, inner);
     return personasTab(inner, projectId, _overview, extra.slice(1));
   }
@@ -978,7 +985,7 @@ function questionnaireView(raw, projectId) {
     s.factors ? h("span", { class: "muted" }, `; factors (1–5): ${Object.entries(s.factors).map(([f, v]) => `${BUS_FACTORS[f] ?? f} ${v}`).join(", ")}`) : null));
   return h("details", { class: "questionnaire-answers" },
     h("summary", {}, `${q.title || "Questionnaire"} (${q.by === "simulated" ? "answered by the simulated user, in character" : "answered by the participant"})${scoreLine ? `: ${scoreLine}` : ""}`),
-    q.questionnaireId ? h("p", { class: "small" }, h("a", { href: `#/p/${projectId}/questionnaires/${q.questionnaireId}` }, "Open the questionnaire"), " · ", h("a", { href: `#/p/${projectId}/results/measures?questionnaire=${q.questionnaireId}` }, "Results for this questionnaire")) : null,
+    q.questionnaireId ? h("p", { class: "small" }, h("a", { href: `#/p/${projectId}/setup/questionnaires/${q.questionnaireId}` }, "Open the questionnaire"), " · ", h("a", { href: `#/p/${projectId}/results/measures?questionnaire=${q.questionnaireId}` }, "Results for this questionnaire")) : null,
     scores.length ? h("ul", { class: "small" }, scores) : null,
     h("div", { class: "table-wrap" }, h("table", { class: "small q-answers" }, h("tbody", {}, (q.questions ?? []).map((x) => h("tr", {},
       h("td", {}, x.text, x.kind === "item" ? h("span", { class: "muted" }, ` (${Q_NAMES[x.source] ?? x.source} ${x.index + 1})`) : null),
@@ -1144,7 +1151,7 @@ async function conversationDetail(body, projectId, conversationId) {
     h("p", {}, h("a", { href: `#/p/${projectId}/interactions` }, "← All interactions")),
     h("div", { class: "card" },
       h("div", { class: "row" }, h("h2", { style: "margin:0" }, c.title || "(untitled)"), h("span", { class: "spacer" }),
-        meta.kind === "live" ? h("a", { class: "button", href: `#/p/${projectId}/chat/test/${c.id}` }, "Continue in Test chat") : null,
+        meta.kind === "live" ? h("a", { class: "button", href: `#/p/${projectId}/interactions/create/test/${c.id}` }, "Continue in Test chat") : null,
         messages.length ? h("a", { class: "button", href: `#/p/${projectId}/interactions/${c.id}/script` }, "Table read") : null,
         exportMenu([
           ["Transcript (.txt)", `/api/conversations/${c.id}/export?format=txt`],
