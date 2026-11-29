@@ -2,6 +2,7 @@
 
 import { formatValue } from "./coding.js";
 import { state, h, api, toast, fail, when, plural, fill, busy, confirmDialog, showDialog, messageView } from "./ui.js";
+import { renderMarkdown } from "./markdown.js";
 
 const SOURCE_LABELS = { simulated: "simulated", "hand-written": "hand-written", imported: "imported", real: "real user" };
 const OUTCOME_LABELS = {
@@ -837,6 +838,7 @@ export async function createTab(body, projectId, _overview, extra = []) {
 
 // The "Interactions" tab: everything collected, from every source, with filters.
 export async function interactionsTab(body, projectId, _overview, extra = []) {
+  if (extra[0] && extra[1] === "script") return tableRead(body, projectId, extra[0]);
   if (extra[0]) return conversationDetail(body, projectId, extra[0]);
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const query = new URLSearchParams([...params].filter(([, v]) => v));
@@ -899,6 +901,81 @@ export async function interactionsTab(body, projectId, _overview, extra = []) {
       : h("p", { class: "empty" }, query.toString() ? "No interactions match these filters." : "No interactions yet. Create some under Create interactions, chat in Test chat, or share the chat link with real users."));
 
   fill(body, listCard);
+}
+
+// ---------- table read ----------
+
+// A clean script of a conversation, to read aloud with one person as the user and one
+// as the bot (Pearl 2016; Deibel & Evanhoe 2021), on screen or printed.
+// Markdown as it would be read aloud: no symbols, lists as bullets.
+function plainText(md) {
+  return String(md)
+    .replace(/\*\*(.+?)\*\*/g, "$1").replace(/__(.+?)__/g, "$1")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1$2").replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s*/gm, "").replace(/^\s*>\s?/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "• ")
+    .replace(/\n{3,}/g, "\n\n").trim();
+}
+
+async function tableRead(body, projectId, conversationId) {
+  const { conversation: c, messages } = await api("GET", `/api/conversations/${conversationId}`);
+  const meta = c.meta ?? {};
+  const prefs = (() => {
+    try {
+      return JSON.parse(localStorage.getItem("cdw-script") || "{}");
+    } catch {
+      return {};
+    }
+  })();
+  const opts = { numbers: prefs.numbers ?? true, formatted: prefs.formatted ?? false, directions: prefs.directions ?? true };
+  const userName = meta.personaName ? meta.personaName.toUpperCase() : "USER";
+  const words = messages.reduce((n, m) => n + m.text.trim().split(/\s+/).filter(Boolean).length, 0);
+  const minutes = Math.max(1, Math.round(words / 150));
+  const script = h("div");
+  const draw = () => {
+    const directions = (m) => {
+      if (!opts.directions) return [];
+      const d = [];
+      if (m.meta?.misunderstanding) d.push("misreads the last reply");
+      if (m.meta?.askedForHuman) d.push("asks for a human");
+      if (m.meta?.noAnswer) d.push("the no-answer message");
+      return d;
+    };
+    fill(script, h("ol", { class: `script-lines${opts.numbers ? "" : " no-numbers"}` }, messages.map((m) => {
+      const d = directions(m);
+      return h("li", { class: `script-line ${m.role === "user" ? "is-user" : "is-bot"}` },
+        h("div", { class: "speaker" }, m.role === "user" ? userName : "BOT"),
+        h("div", { class: "speech" },
+          d.length ? h("div", { class: "direction" }, `(${d.join("; ")})`) : null,
+          m.role !== "user" && opts.formatted ? renderMarkdown(m.text) : h("div", { class: "plain" }, m.role === "user" ? m.text : plainText(m.text))));
+    })));
+  };
+  const toggle = (key, label) => h("label", { class: "check small" }, h("input", { type: "checkbox", checked: opts[key], onchange: (e) => {
+    opts[key] = e.target.checked;
+    try {
+      localStorage.setItem("cdw-script", JSON.stringify(opts));
+    } catch { /* not saved: fine */ }
+    draw();
+  } }), ` ${label}`);
+  draw();
+  const kindLabel = { real: "Real user", simulated: "Simulated", single_question: "Test question", live: "Test chat", written: "Written", imported: "Imported" }[meta.kind || (c.source === "hand-written" ? "live" : c.source)] ?? c.source;
+  fill(body,
+    h("div", { class: "row no-print script-toolbar" },
+      h("a", { href: `#/p/${projectId}/interactions/${c.id}` }, "← Back to the conversation"),
+      h("span", { class: "spacer" }),
+      toggle("numbers", "Line numbers"),
+      toggle("directions", "Stage directions"),
+      toggle("formatted", "Bot formatting (bold, lists)"),
+      h("button", { class: "primary", onclick: () => window.print() }, "Print")),
+    h("article", { class: "card script" },
+      h("h2", {}, c.title || "Conversation"),
+      h("p", { class: "script-meta" }, [kindLabel, meta.personaName && `Persona: ${meta.personaName}`, c.versionNo && `Bot v${c.versionNo}`, when(c.createdAt), `${plural(messages.length, "line")}, about ${plural(minutes, "minute")} read aloud`].filter(Boolean).join(" · ")),
+      h("div", { class: "cast" },
+        h("div", {}, h("strong", {}, userName), meta.persona?.description ? ` – ${meta.persona.description}` : " – the person talking to the bot"),
+        h("div", {}, h("strong", {}, "BOT"), " – the chatbot")),
+      h("p", { class: "hint no-print" }, "Table read: one person reads the user, another the bot. Listen for whether replies sound natural, are the right length and make it clear whose turn it is."),
+      script));
 }
 
 // The codes applied to one unit (a message, or the whole conversation), with their hierarchy and who applied them.
@@ -984,6 +1061,7 @@ async function conversationDetail(body, projectId, conversationId) {
     h("div", { class: "card" },
       h("div", { class: "row" }, h("h2", { style: "margin:0" }, c.title || "(untitled)"), h("span", { class: "spacer" }),
         meta.kind === "live" ? h("a", { class: "button", href: `#/p/${projectId}/chat/test/${c.id}` }, "Continue in Test chat") : null,
+        messages.length ? h("a", { class: "button", href: `#/p/${projectId}/interactions/${c.id}/script` }, "Table read") : null,
         h("button", { class: "link-button danger", onclick: async () => {
           if (!(await confirmDialog("Delete this conversation?"))) return;
           try {

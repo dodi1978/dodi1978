@@ -13,6 +13,7 @@ import { planConversation, assignScenarios, mayEndFrom, personaTurn, rateConvers
 import { parseImport, personasFromRows, readTableFile } from "./importer.js";
 import { GAAFFE, frameworkOf, sanitiseFramework } from "./framework.js";
 import { codingRoutes } from "./coding.js";
+import { resultsRoutes } from "./results.js";
 
 const COOKIE = "cdw_session";
 const EMBED_BATCH = 48;
@@ -108,7 +109,7 @@ function routes() {
     ["POST", "/api/projects/:id/questions/generate", generateQuestionsRoute],
     ["POST", "/api/projects/:id/conversations/written", createWrittenConversation],
     ["POST", "/api/projects/:id/import", importConversations],
-  ].concat(codingRoutes({ HttpError, loadProject, requireText, logClaude })).map(([method, pattern, handler]) => {
+  ].concat(codingRoutes({ HttpError, loadProject, requireText, logClaude }), resultsRoutes({ HttpError, loadProject })).map(([method, pattern, handler]) => {
     const names = [];
     const regex = new RegExp(`^${pattern.replace(/:(\w+)/g, (_, n) => (names.push(n), "([^/]+)"))}$`);
     return { method, regex, names, handler };

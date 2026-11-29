@@ -2,6 +2,7 @@
 
 import { state, h, api, toast, fail, when, money, plural, setCrumbs, fill, render, busy, confirmDialog, showDialog, passageView, messageView } from "./ui.js";
 import { interactionsTab, createTab } from "./interactions.js";
+import { resultsTab } from "./results.js";
 import { codingTab } from "./coding.js";
 
 const app = document.getElementById("app");
@@ -122,6 +123,7 @@ const TABS = [
   ["create", "Create interactions"],
   ["interactions", "Interactions"],
   ["coding", "Coding"],
+  ["results", "Results"],
 ];
 
 // Addresses from before the menu was reorganised still work.
@@ -139,7 +141,7 @@ async function projectPage(projectId, tab, extra) {
     TABS.map(([key, label]) => h("a", { href: `#/p/${projectId}/${key}`, class: key === tab ? "active" : "", "aria-current": key === tab ? "page" : null }, label)));
   const body = h("div");
   render(h("h1", {}, project.name), tabs, body);
-  const pages = { overview: overviewTab, design: designTab, chat: chatTab, create: createTab, interactions: interactionsTab, coding: codingTab };
+  const pages = { overview: overviewTab, design: designTab, chat: chatTab, create: createTab, interactions: interactionsTab, coding: codingTab, results: resultsTab };
   await (pages[tab] ?? overviewTab)(body, projectId, data, extra);
 }
 

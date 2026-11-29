@@ -2,7 +2,7 @@
 
 A web app for conversation designers and researchers: build a RAG chatbot over your own documents, create user interactions with it, and test standard and self-written evals on them, qualitatively and quantitatively.
 
-**Status: Stage 3 of 6** – projects, chatbot builder and test chat (stage 1); personas and creating interactions (stage 2); the codebook, coding by hand and by AI, and agreement (stage 3). The full feature list and build order are in the shared feature-list document.
+**Status: Stage 4 of 6** – projects, chatbot builder and test chat (stage 1); personas and creating interactions (stage 2); the codebook, coding by hand and by AI, and agreement (stage 3); standard measures, results and the table read (stage 4). The full feature list and build order are in the shared feature-list document.
 
 - To put it online: see [DEPLOY.md](DEPLOY.md) (Netlify, step by step).
 - Hosting: Netlify (static pages + one serverless function) with Postgres. The same code runs as a plain Node server (`npm start`), for example on Render.
@@ -37,7 +37,15 @@ A web app for conversation designers and researchers: build a RAG chatbot over y
 | Chat | **Real user chat** (the link for participants, its settings, and recent chats with real users) and **Test chat** (chat with the bot yourself) |
 | Create interactions | **Personas** (with its own sections: **Generate manually** – the persona form, with the rapport framework, editable from there; **Add starter set**; **Generate from brief**; **Import a spreadsheet**; **Created personas**), then the tools for creating interactions: **Simulate conversations**, **Test questions**, **Write a conversation**, **Import transcripts**; and the runs |
 | Interactions | Every interaction, simulated or real, labelled by type (real users set apart from those created in the workbench), with counts per type, filters and a page per conversation |
-| Coding | **Codebook** (code sets and their codes; library), **Code by hand**, **AI coding**, **Agreement** |
+| Coding | **Codebook** (code sets and their codes; library), **Code by hand**, **AI coding**, **Applied codes**, **Agreement** |
+| Results | **Measures** (standard measures from the records), **Coded results** (codes compared across groups), **Find & read** (search and filter by code) |
+
+## Results (Stage 4)
+
+- **Measures**: standard measures from the Conversation Design Evals list, calculated from the conversations' records with no coding: engagement, escalation, abandonment and containment rates; goal reached (the simulated users' own view); fallback / no-match rate; efficiency (user turns, real users' duration, bot response time); reply and message length; CSAT (mean and % satisfied). Each value shows what it is based on (count out of n, or mean with median and n), because not every kind of interaction records everything, and the page explains how each measure is operationalised, with its source. Compare by type of interaction, real users vs workbench, persona, bot version or run; filter by type.
+- **Coded results**: for any code set (and unit), the share of coded units with each category, compared across the same groups, with superior categories totalling their subordinate ones and means for scales. Choose whose coding: yours, else the AI's; yours only; or the AI's only. Clicking a category opens those units in Find & read.
+- **Find & read**: search all messages by their words, and/or find units coded with a category (a superior category also finds its subordinate ones), by you, the AI or either. Each result shows its conversation, the message it answers, and the codes applied to it with the AI's reasons and your notes; with a code filter, the matching code comes first and the others fold away.
+- **Table read**: every conversation page has a “Table read” button: the conversation as a script (USER / BOT, or the persona's name), with line numbers, stage directions (planned misreadings, asking for a human, the no-answer message), plain or formatted bot text, and an estimate of the reading time. “Print” prints only the script.
 
 ## Coding (Stage 3)
 
@@ -103,9 +111,10 @@ TEST_DATABASE_URL=postgres://… node --test --test-concurrency=1 test/*.test.js
 | `src/personas.js`, `src/simulate.js` | Personas, the simulated user, question and persona generation |
 | `src/framework.js` | The rapport framework (GAAFFE default) and persona rapport profiles |
 | `src/codebooks.js`, `src/coding.js`, `src/agreement.js` | The code library, coding (units, by hand, by AI) and agreement statistics |
+| `src/results.js` | Standard measures from the records, grouping for comparisons (find and coded results by group are in `src/coding.js`) |
 | `src/importer.js` | Reading CSV, Excel and pasted transcripts, and persona spreadsheets |
 | `src/ai.js`, `src/embeddings.js` | Claude and Voyage AI clients |
 | `src/db.js` | Database connection and tables |
 | `netlify/functions/api.mjs` | Netlify wrapper around `src/app.js` |
 | `server.js` | Plain Node wrapper (local, Render) |
-| `public/` | The pages (plain HTML, CSS and JavaScript; no build step): `app.js` (stage 1 pages), `interactions.js` (personas and interactions), `coding.js` (coding), `ui.js` (shared parts), `markdown.js` |
+| `public/` | The pages (plain HTML, CSS and JavaScript; no build step): `app.js` (stage 1 pages), `interactions.js` (personas and interactions), `coding.js` (coding), `results.js` (results), `ui.js` (shared parts), `markdown.js` |
