@@ -545,6 +545,19 @@ mark.hl { background: var(--accent-soft); color: inherit; border-bottom: 2px sol
 @media (max-width: 800px) { .qo-main { grid-template-columns: 1fr; } }
 .questionnaire-answers { margin-top: 0.8rem; }
 .q-answers h4 { margin: 0.8rem 0 0.3rem; font-size: 0.95rem; }
-.q-answers .num-cell { text-align: right; width: 4rem; font-variant-numeric: tabular-nums; }
+.q-answers .num-cell { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .q-own dt { font-weight: 600; margin-top: 0.4rem; }
 .q-own dd { margin: 0.1rem 0 0; }
+
+/* Questionnaires tab */
+.qn-plan { margin: 0.3rem 0; padding-left: 1.1rem; }
+.qe-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1rem; align-items: start; }
+.qe-side { position: sticky; top: 4rem; max-height: calc(100vh - 5rem); overflow: auto; }
+.qe-instrument { border-top: 1px solid var(--border); padding: 0.5rem 0; }
+.qe-instrument summary { cursor: pointer; }
+.qe-items { padding-left: 1.4rem; margin: 0.5rem 0 0; }
+.qe-items li { display: flex; gap: 0.5rem; justify-content: space-between; align-items: baseline; padding: 0.2rem 0; border-bottom: 1px dashed var(--border); }
+.qe-items li .link-button, .qe-items li .muted { white-space: nowrap; }
+.qo-card.is-item { border-left: 3px solid var(--accent-soft); }
+.qo-head .badge { margin-left: 0.3rem; }
+@media (max-width: 900px) { .qe-layout { grid-template-columns: 1fr; } .qe-side { position: static; max-height: none; } }

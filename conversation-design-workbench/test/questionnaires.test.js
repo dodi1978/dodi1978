@@ -1,41 +1,71 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeApp, fakeClaude } from "./helpers.js";
-import { scoreInstrument, sanitiseQuestionnaire, recordAnswers, INSTRUMENTS } from "../src/questionnaires.js";
+import { scoreAnswers, sanitiseQuestionnaire, recordAnswers, scoringPlan, instrumentQuestions, INSTRUMENTS, normaliseRecord } from "../src/questionnaires.js";
 
-test("questionnaires are scored as published", () => {
-  assert.equal(scoreInstrument("sus", [3, 3, 3, 3, 3, 3, 3, 3, 3, 3]).score, 50);
-  assert.equal(scoreInstrument("sus", [5, 1, 5, 1, 5, 1, 5, 1, 5, 1]).score, 100, "odd items positive, even items negative");
-  assert.equal(scoreInstrument("sus", [1, 5, 1, 5, 1, 5, 1, 5, 1, 5]).score, 0);
-  assert.equal(scoreInstrument("sus", [3, 3, 3]), null, "incomplete: no score");
-  assert.equal(scoreInstrument("umux_lite", [7, 7]).score, 100);
-  assert.equal(scoreInstrument("umux_lite", [4, 4]).score, 50);
-  assert.equal(scoreInstrument("umux_lite", [8, 4]), null, "out of range");
-  const bus = scoreInstrument("bus11", [5, 5, 4, 4, 4, 3, 3, 3, 3, 1, 5]);
+const answersFor = (source, values) => Object.fromEntries(values.map((v, i) => [`${source}_${i + 1}`, v]));
+
+test("standard questionnaires are scored as published, from the items included", () => {
+  const sus = instrumentQuestions("sus");
+  assert.equal(scoreAnswers(sus, answersFor("sus", [3, 3, 3, 3, 3, 3, 3, 3, 3, 3])).sus.score, 50);
+  assert.equal(scoreAnswers(sus, answersFor("sus", [5, 1, 5, 1, 5, 1, 5, 1, 5, 1])).sus.score, 100, "odd items positive, even items negative");
+  assert.equal(scoreAnswers(sus, answersFor("sus", [1, 5, 1, 5, 1, 5, 1, 5, 1, 5])).sus.score, 0);
+  assert.equal(scoreAnswers(sus, answersFor("sus", [3, 3, 3])).sus, undefined, "not every item answered: no score");
+  const umux = instrumentQuestions("umux_lite");
+  assert.equal(scoreAnswers(umux, answersFor("umux_lite", [7, 7])).umux_lite.score, 100);
+  assert.equal(scoreAnswers(umux, answersFor("umux_lite", [4, 4])).umux_lite.score, 50);
+  const bus = scoreAnswers(instrumentQuestions("bus11"), answersFor("bus11", [5, 5, 4, 4, 4, 3, 3, 3, 3, 1, 5])).bus11;
   assert.equal(bus.mean, 3.64);
   assert.equal(bus.score, 65.9);
   assert.deepEqual(bus.factors, { accessibility: 5, functions: 4, conversation: 3, privacy: 1, time: 5 });
-  assert.equal(INSTRUMENTS.bus11.items.length, 11);
-  assert.equal(INSTRUMENTS.sus.items.length, 10);
+
+  // A personalised selection: three SUS items, two BUS-11 items, one UMUX-LITE item.
+  const mixed = [...instrumentQuestions("sus").slice(0, 3), instrumentQuestions("bus11")[2], instrumentQuestions("bus11")[10], instrumentQuestions("umux_lite")[1]];
+  const plan = scoringPlan(mixed);
+  assert.deepEqual([plan.sus.scored, plan.umux_lite.scored, plan.bus11.scored, plan.bus11.adapted], [false, false, true, true]);
+  const s = scoreAnswers(mixed, { sus_1: 4, sus_2: 2, sus_3: 4, bus11_3: 4, bus11_11: 2, umux_lite_2: 6 });
+  assert.deepEqual(Object.keys(s), ["bus11"], "SUS and UMUX-LITE need every item; BUS-11 is scored on the items included");
+  assert.deepEqual([s.bus11.mean, s.bus11.adapted, s.bus11.items], [3, true, 2]);
+  assert.deepEqual(s.bus11.factors, { functions: 4, time: 2 });
 });
 
-test("questionnaire settings are cleaned, and answers kept with the wording asked", () => {
-  const q = sanitiseQuestionnaire({
-    instruments: ["sus", "nonsense", "umux_lite"],
-    wording: { sus: INSTRUMENTS.sus.items.map((t) => t.replace(/system/g, "chatbot")), umux_lite: ["only one"] },
-    own: [{ text: "Would you use it again?", type: "yes_no" }, { text: "Which device?", type: "choice", options: ["Phone", "Laptop"] }, { text: "Bad choice", type: "choice", options: ["One"] }, { text: "" }],
+test("a questionnaire mixes single items and own questions of every type", () => {
+  const doc = sanitiseQuestionnaire({
+    title: "Pilot questionnaire",
+    questions: [
+      { kind: "item", source: "sus", index: 2, text: "I thought the chatbot was easy to use." },
+      { kind: "item", source: "sus", index: 2 },
+      { kind: "item", source: "bus11", index: 99 },
+      { type: "rating", text: "How warm was the chatbot?", min: 1, max: 10, low: "Cold", high: "Warm" },
+      { type: "multi", text: "What did you use it for?", options: ["Booking", "Cancelling", "Booking", ""] },
+      { type: "choice", text: "Only one option", options: ["One"] },
+      { type: "yes_no", text: "Would you use it again?" },
+      { type: "text", text: "Anything else?" },
+      { type: "likert7", text: "Older type" },
+    ],
   });
-  assert.deepEqual(q.instruments, ["sus", "umux_lite"]);
-  assert.match(q.wording.sus[0], /use this chatbot frequently/);
-  assert.equal(q.wording.umux_lite, undefined, "wording must have every item");
-  assert.deepEqual(q.own.map((o) => [o.id, o.type]), [["q1", "yes_no"], ["q2", "choice"]]);
-  const r = recordAnswers(q, { sus: [4, 2, 4, 2, 4, 2, 4, 2, 4, 2], umux_lite: [6], own: { q1: "yes", q2: "Tablet" } });
+  assert.equal(doc.title, "Pilot questionnaire");
+  assert.deepEqual(doc.questions.map((q) => q.id), ["sus_3", "q1", "q2", "q3", "q4", "q5"], "each item at most once; impossible items and incomplete questions are dropped");
+  assert.equal(doc.questions[0].text, "I thought the chatbot was easy to use.", "items can be reworded");
+  assert.deepEqual(doc.questions[2].options, ["Booking", "Cancelling"]);
+  assert.deepEqual([doc.questions[5].type, doc.questions[5].max], ["rating", 7], "older question types become rating scales");
+  const again = sanitiseQuestionnaire({ ...doc, questions: [...doc.questions, { type: "yes_no", text: "New one" }] });
+  assert.deepEqual(again.questions.map((q) => q.id).slice(-2), ["q5", "q6"], "existing ids are kept; new questions get the next number");
+  const r = recordAnswers(doc, { sus_3: 5, q1: 9, q2: ["Cancelling", "Nonsense"], q3: "yes", q4: "  ", q5: 9 }, "participant", "abc");
+  assert.deepEqual(r.answers, { sus_3: 5, q1: 9, q2: ["Cancelling"], q3: true }, "out-of-range and empty answers are dropped");
+  assert.equal(r.questionnaireId, "abc");
+  assert.equal(r.title, "Pilot questionnaire");
+  assert.equal(r.questions.length, 6, "the questions asked are kept with the answers");
+  assert.equal(recordAnswers(doc, {}), null);
+});
+
+test("answers from the first version are read in the new form", () => {
+  const old = { answers: { sus: [4, 2, 4, 2, 4, 2, 4, 2, 4, 2], own: { q1: true } }, own: [{ id: "q1", text: "Again?", type: "yes_no" }], asked: { sus: INSTRUMENTS.sus.items }, scores: { sus: { score: 75 } }, by: "participant" };
+  const r = normaliseRecord(old, "qid");
+  assert.equal(r.questionnaireId, "qid");
+  assert.equal(r.answers.sus_1, 4);
+  assert.equal(r.answers.q1, true);
   assert.equal(r.scores.sus.score, 75);
-  assert.equal(r.scores.umux_lite, undefined, "partial answers are kept but not scored");
-  assert.deepEqual(r.answers.umux_lite, [6, null]);
-  assert.deepEqual(r.answers.own, { q1: true }, "an option that is not offered is dropped");
-  assert.match(r.asked.sus[0], /chatbot/);
-  assert.equal(recordAnswers(q, {}), null);
 });
 
 async function setup(t, claude = fakeClaude(() => "You can cancel up to 24 hours before.")) {
@@ -48,130 +78,99 @@ async function setup(t, claude = fakeClaude(() => "You can cancel up to 24 hours
   return { ...ctx, claude, projectId };
 }
 
-test("real users fill in the questionnaire after the chat, and scores reach the results", async (t) => {
+test("questionnaires are saved under a title, linked to the chat, and answered by real users", async (t) => {
   const { call, projectId } = await setup(t);
   const pub = (method, path, body) => call(method, path, body, { auth: false });
-  const empty = await call("GET", `/api/projects/${projectId}/questionnaire`);
-  assert.deepEqual(empty.data.questionnaire.instruments, []);
-  assert.equal(empty.data.isSet, false);
-  const saved = await call("PUT", `/api/projects/${projectId}/questionnaire`, { questionnaire: { instruments: ["umux_lite", "sus"], own: [{ text: "How likely are you to use it again?", type: "scale10" }] } });
-  assert.deepEqual(saved.data.questionnaire.instruments, ["umux_lite", "sus"]);
+  assert.deepEqual((await call("GET", `/api/projects/${projectId}/questionnaires`)).data.questionnaires, []);
+  const full = (await call("POST", `/api/projects/${projectId}/questionnaires`, { title: "Standard UMUX-LITE", from: ["umux_lite"] })).data.questionnaire;
+  assert.deepEqual(full.questions.map((q) => q.id), ["umux_lite_1", "umux_lite_2"]);
+  assert.equal(full.plan.umux_lite.scored, true);
+  const own = (await call("POST", `/api/projects/${projectId}/questionnaires`, { title: "My selection" })).data.questionnaire;
+  const saved = await call("PUT", `/api/questionnaires/${own.id}`, { questions: [
+    { kind: "item", source: "bus11", index: 3 }, { kind: "item", source: "sus", index: 0, text: "I think that I would like to use this chatbot frequently." },
+    { type: "rating", text: "How warm did the chatbot feel?", min: 0, max: 10 },
+  ] });
+  assert.equal(saved.data.questionnaire.questions.length, 3);
+  const copy = (await call("POST", `/api/questionnaires/${own.id}/duplicate`)).data.questionnaire;
+  assert.equal(copy.title, "My selection (copy)");
+  assert.equal((await call("GET", `/api/projects/${projectId}/questionnaires`)).data.questionnaires.length, 3);
 
-  const token = (await call("PUT", `/api/projects/${projectId}/share`, { share: { enabled: true, requireConsent: false } })).data.share.token;
-  const config = await pub("GET", `/api/public/${token}`);
-  assert.deepEqual(config.data.questionnaire.instruments.map((i) => [i.key, i.points, i.items.length]), [["umux_lite", 7, 2], ["sus", 5, 10]]);
-  assert.deepEqual([config.data.questionnaire.own[0].type, config.data.questionnaire.own[0].min, config.data.questionnaire.own[0].max], ["rating", 0, 10], "older 0–10 questions become rating scales");
+  // Link "My selection" to the shared chat.
+  const token = (await call("PUT", `/api/projects/${projectId}/share`, { share: { enabled: true, requireConsent: false, questionnaireId: own.id } })).data.share.token;
+  const config = (await pub("GET", `/api/public/${token}`)).data;
+  assert.equal(config.questionnaire.title, "My selection");
+  assert.deepEqual(config.questionnaire.questions.map((q) => [q.id, q.type, q.min, q.max]), [["bus11_4", "rating", 1, 5], ["sus_1", "rating", 1, 5], ["q1", "rating", 0, 10]]);
+  assert.equal(config.questionnaire.questions[1].text, "I think that I would like to use this chatbot frequently.");
 
   const { conversationId, key } = (await pub("POST", `/api/public/${token}/start`, {})).data;
   await pub("POST", `/api/public/${token}/chat/${conversationId}/messages`, { key, text: "Can I cancel?" });
   await pub("POST", `/api/public/${token}/chat/${conversationId}/end`, { key, reason: "finished", rating: 4 });
   assert.equal((await pub("POST", `/api/public/${token}/chat/${conversationId}/questionnaire`, { key: "wrong", answers: {} })).status, 403);
   assert.equal((await pub("POST", `/api/public/${token}/chat/${conversationId}/questionnaire`, { key, answers: {} })).status, 400);
-  const sent = await pub("POST", `/api/public/${token}/chat/${conversationId}/questionnaire`, { key, answers: { umux_lite: [7, 6], sus: [5, 1, 5, 1, 5, 1, 5, 1, 5, 2], own: { q1: 9 } } });
-  assert.equal(sent.status, 200, JSON.stringify(sent.data));
+  assert.equal((await pub("POST", `/api/public/${token}/chat/${conversationId}/questionnaire`, { key, answers: { bus11_4: 4, sus_1: 5, q1: 8 } })).status, 200);
+  const meta = (await call("GET", `/api/conversations/${conversationId}`)).data.conversation.meta;
+  assert.equal(meta.questionnaire.questionnaireId, own.id);
+  assert.equal(meta.questionnaire.scores.bus11.adapted, true);
 
-  const conv = (await call("GET", `/api/conversations/${conversationId}`)).data.conversation;
-  assert.equal(conv.meta.questionnaire.by, "participant");
-  assert.equal(conv.meta.questionnaire.scores.umux_lite.score, 91.7);
-  assert.equal(conv.meta.questionnaire.scores.sus.score, 97.5);
+  // Interactions can be filtered by questionnaire; results show one questionnaire at a time.
+  assert.equal((await call("GET", `/api/projects/${projectId}/conversations?questionnaireId=${own.id}`)).data.conversations.length, 1);
+  assert.equal((await call("GET", `/api/projects/${projectId}/conversations?questionnaireId=${full.id}`)).data.conversations.length, 0);
+  const m = (await call("GET", `/api/projects/${projectId}/results/measures`)).data;
+  assert.equal(m.questionnaireId, own.id, "by default the questionnaire with answers, linked to the chat");
+  assert.deepEqual(m.questionnaires.map((x) => [x.title, x.answered]), [["Standard UMUX-LITE", 0], ["My selection", 1], ["My selection (copy)", 0]]);
+  const rows = Object.fromEntries(m.questionnaire.map((x) => [x.key, x]));
+  assert.equal(rows.q_bus11.values.all.value, 75);
+  assert.match(rows.q_bus11.name, /adapted/);
+  assert.equal(rows.q_sus, undefined, "one SUS item: no SUS score");
+  assert.equal(rows.q_sus_1.values.all.value, 5, "every item has its own mean");
+  assert.equal(rows.q_q1.values.all.value, 8);
+  const other = (await call("GET", `/api/projects/${projectId}/results/measures?questionnaire=${full.id}`)).data;
+  assert.equal(other.questionnaireId, full.id);
+  assert.equal(other.questionnairesReturned, 0);
 
-  const m = await call("GET", `/api/projects/${projectId}/results/measures`);
-  assert.equal(m.data.questionnairesReturned, 1);
-  const q = Object.fromEntries(m.data.questionnaire.map((x) => [x.key, x.values.all]));
-  assert.equal(q.q_sus.value, 97.5);
-  assert.equal(q.q_umux_lite.value, 91.7);
-  assert.equal(q.q_own_q1.value, 9);
-  assert.equal(q.q_bus11, undefined, "only instruments in use are listed");
-
-  // Switched off for real users: the chat shows no questionnaire.
-  await call("PUT", `/api/projects/${projectId}/questionnaire`, { questionnaire: { realUsers: false } });
+  // Deleting the linked questionnaire unlinks it from the chat; its answers stay in the results.
+  await call("DELETE", `/api/questionnaires/${own.id}`);
+  assert.equal((await call("GET", `/api/projects/${projectId}/share`)).data.share.questionnaireId, null);
   assert.equal((await pub("GET", `/api/public/${token}`)).data.questionnaire, null);
+  const after = (await call("GET", `/api/projects/${projectId}/results/measures?questionnaire=${own.id}`)).data;
+  assert.equal(after.questionnaires.find((x) => x.id === own.id).deleted, true);
+  assert.equal(after.questionnaire.find((x) => x.key === "q_q1").values.all.value, 8);
 });
 
-test("simulated users can fill in the questionnaire in character", async (t) => {
+test("simulated users answer the questionnaire chosen for the run, in character", async (t) => {
   const claude = fakeClaude();
   const { call, projectId } = await setup(t, claude);
   const p = (await call("POST", `/api/projects/${projectId}/personas`, { name: "Calm member", description: "A library member." })).data.persona;
-  const noQ = await call("POST", `/api/projects/${projectId}/runs`, { kind: "simulated", personaIds: [p.id], count: 1, minTurns: 1, maxTurns: 2, questionnaire: true });
-  assert.equal(noQ.status, 400, "the questionnaire has to be set up first");
-  await call("PUT", `/api/projects/${projectId}/questionnaire`, { questionnaire: { instruments: ["bus11"], own: [{ text: "Did it feel personal?", type: "yes_no" }] } });
-  const run = await call("POST", `/api/projects/${projectId}/runs`, { kind: "simulated", personaIds: [p.id], count: 1, minTurns: 1, maxTurns: 2, questionnaire: true });
+  const empty = (await call("POST", `/api/projects/${projectId}/questionnaires`, { title: "Empty" })).data.questionnaire;
+  assert.equal((await call("POST", `/api/projects/${projectId}/runs`, { kind: "simulated", personaIds: [p.id], count: 1, maxTurns: 2, questionnaireId: empty.id })).status, 400);
+  const qn = (await call("POST", `/api/projects/${projectId}/questionnaires`, { title: "BUS-11 without finding", questions: [...instrumentQuestions("bus11").slice(2), { type: "multi", text: "What did you use it for?", options: ["Booking", "Cancelling"] }] })).data.questionnaire;
+  const run = await call("POST", `/api/projects/${projectId}/runs`, { kind: "simulated", personaIds: [p.id], count: 1, minTurns: 1, maxTurns: 2, questionnaireId: qn.id });
   assert.equal(run.status, 200, JSON.stringify(run.data));
   const id = run.data.conversationIds[0];
   for (let i = 0; i < 20; i++) if ((await call("POST", `/api/conversations/${id}/step`)).data.done) break;
   const meta = (await call("GET", `/api/conversations/${id}`)).data.conversation.meta;
   assert.equal(meta.questionnaire.by, "simulated");
-  assert.equal(meta.questionnaire.scores.bus11.mean, 4);
-  assert.equal(meta.questionnaire.answers.own.q1, true);
+  assert.equal(meta.questionnaire.questionnaireId, qn.id);
+  assert.equal(meta.questionnaire.scores.bus11.items, 9);
+  assert.deepEqual(meta.questionnaire.answers.q1, ["Booking"]);
   assert.equal(meta.askQuestionnaire, undefined);
   const prompt = claude.calls.at(-1).messages[0].content;
-  assert.match(prompt, /Calm member[\s\S]*fill in a short questionnaire[\s\S]*The chatbot was able to keep track of context/);
-
-  // Runs without the box ticked do not ask.
-  const plain = await call("POST", `/api/projects/${projectId}/runs`, { kind: "simulated", personaIds: [p.id], count: 1, minTurns: 1, maxTurns: 2 });
-  const pid = plain.data.conversationIds[0];
-  for (let i = 0; i < 20; i++) if ((await call("POST", `/api/conversations/${pid}/step`)).data.done) break;
-  assert.equal((await call("GET", `/api/conversations/${pid}`)).data.conversation.meta.questionnaire, undefined);
+  assert.match(prompt, /Calm member[\s\S]*fill in a short questionnaire[\s\S]*bus11_4: The chatbot was able to keep track of context/);
+  assert.doesNotMatch(prompt, /easily detectable/);
 });
 
-test("own questions of every type, and items left out of standard questionnaires", async (t) => {
-  const q = sanitiseQuestionnaire({
-    instruments: ["bus11", "sus"],
-    removed: { bus11: [0, 1], sus: [9], umux_lite: [0, 1] },
-    own: [
-      { text: "How warm was the chatbot?", type: "rating", min: 1, max: 10, low: "Cold", high: "Warm" },
-      { text: "What did you use it for?", type: "multi", options: ["Booking", "Cancelling", "Booking", ""] },
-      { text: "Which device?", type: "choice", options: ["Phone", "Laptop"] },
-      { text: "Bad scale", type: "rating", min: 5, max: 3 },
-      { text: "Anything else?", type: "text" },
-      { text: "Agree?", type: "likert7" },
-    ],
-  });
-  assert.deepEqual(q.removed, { bus11: [0, 1], sus: [9] }, "every item of UMUX-LITE cannot be left out");
-  assert.deepEqual(q.own[1].options, ["Booking", "Cancelling"], "duplicate and empty options are dropped");
-  assert.deepEqual([q.own[3].min, q.own[3].max], [1, 3], "a scale starts at 0 or 1 and runs upwards");
-  assert.deepEqual([q.own[5].type, q.own[5].min, q.own[5].max, q.own[5].high], ["rating", 1, 7, "Strongly agree"]);
-  const bus = [null, null, 4, 4, 4, 3, 3, 3, 3, 1, 5];
-  const r = recordAnswers(q, {
-    bus11: bus, sus: [5, 1, 5, 1, 5, 1, 5, 1, 5, null],
-    own: { q1: 9, q2: ["Cancelling", "Booking", "Nonsense"], q3: "Phone", q4: 2, q5: "  ", q6: 8 },
-  });
-  assert.equal(r.scores.bus11.adapted, true);
-  assert.equal(r.scores.bus11.items, 9);
-  assert.equal(r.scores.bus11.mean, 3.33);
-  assert.equal(r.scores.bus11.factors.accessibility, undefined, "a factor with all its items left out has no mean");
-  assert.equal(r.scores.sus, undefined, "SUS with an item left out has no standard score");
-  assert.deepEqual(r.answers.own, { q1: 9, q2: ["Cancelling", "Booking"], q3: "Phone", q4: 2 }, "out-of-range (8 on 1–7) and empty answers are dropped");
-  assert.deepEqual(r.removed, { bus11: [0, 1], sus: [9] });
-});
-
-test("deleted items are not shown or asked, and simulated answers land on the right items", async (t) => {
-  const claude = fakeClaude();
-  const { call, projectId } = await setup(t, claude);
-  await call("PUT", `/api/projects/${projectId}/questionnaire`, { questionnaire: {
-    instruments: ["bus11"], removed: { bus11: [0, 1] },
-    own: [{ text: "What did you use it for?", type: "multi", options: ["Booking", "Cancelling"] }, { text: "Warmth", type: "rating", min: 0, max: 10 }],
-  } });
+test("the single questionnaire of the first version becomes a saved questionnaire", async (t) => {
+  const { call, projectId, db } = await setup(t);
   const token = (await call("PUT", `/api/projects/${projectId}/share`, { share: { enabled: true, requireConsent: false } })).data.share.token;
-  const form = (await call("GET", `/api/public/${token}`, undefined, { auth: false })).data.questionnaire;
-  assert.deepEqual(form.instruments[0].items.map((i) => i.index), [2, 3, 4, 5, 6, 7, 8, 9, 10]);
-  assert.equal(form.instruments[0].items[0].text, "Communicating with the chatbot was clear.");
-
-  const p = (await call("POST", `/api/projects/${projectId}/personas`, { name: "Calm member", description: "A library member." })).data.persona;
-  const run = await call("POST", `/api/projects/${projectId}/runs`, { kind: "simulated", personaIds: [p.id], count: 1, minTurns: 1, maxTurns: 2, questionnaire: true });
-  const id = run.data.conversationIds[0];
-  for (let i = 0; i < 20; i++) if ((await call("POST", `/api/conversations/${id}/step`)).data.done) break;
-  const prompt = claude.calls.at(-1).messages[0].content;
-  assert.doesNotMatch(prompt, /easily detectable|easy to find the chatbot/, "deleted items are not asked");
-  assert.equal(claude.calls.at(-1).schema.properties.bus11.minItems, 9);
-  const meta = (await call("GET", `/api/conversations/${id}`)).data.conversation.meta;
-  assert.deepEqual(meta.questionnaire.answers.bus11, [null, null, 4, 4, 4, 4, 4, 4, 4, 4, 4]);
-  assert.equal(meta.questionnaire.scores.bus11.adapted, true);
-  assert.deepEqual(meta.questionnaire.answers.own, { q1: ["Booking"], q2: 4 });
-
-  const m = await call("GET", `/api/projects/${projectId}/results/measures`);
-  const keys = m.data.questionnaire.map((x) => x.name);
-  assert.ok(keys.includes("What did you use it for? – Booking"));
-  assert.ok(keys.includes("Warmth (0–10)"));
-  assert.match(m.data.questionnaire.find((x) => x.key === "q_bus11").definition, /Adapted: items 1, 2 left out/);
+  const { conversationId } = (await call("POST", `/api/public/${token}/start`, {}, { auth: false })).data;
+  const [conv] = await db.query("SELECT meta FROM conversations WHERE id = $1", [conversationId]);
+  await db.query("UPDATE conversations SET meta = $2 WHERE id = $1", [conversationId, JSON.stringify({ ...conv.meta, questionnaire: { answers: { umux_lite: [6, 6] }, scores: { umux_lite: { score: 83.3 } }, by: "participant" } })]);
+  await db.query("UPDATE projects SET questionnaire = $2 WHERE id = $1", [projectId, JSON.stringify({ instruments: ["umux_lite"], own: [{ id: "q1", text: "Again?", type: "yes_no" }], intro: "Hi", realUsers: true })]);
+  const list = (await call("GET", `/api/projects/${projectId}/questionnaires`)).data.questionnaires;
+  assert.equal(list.length, 1);
+  assert.equal(list[0].title, "Questionnaire");
+  assert.deepEqual(list[0].questions.map((q) => q.id), ["umux_lite_1", "umux_lite_2", "q1"]);
+  assert.equal(list[0].forRealUsers, true, "linked to the shared chat, as before");
+  assert.equal(list[0].answered, 1, "earlier answers are linked to it");
+  assert.equal((await call("GET", `/api/projects/${projectId}/questionnaires`)).data.questionnaires.length, 1, "moved only once");
 });

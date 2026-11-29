@@ -203,31 +203,17 @@ function scaleQuestion(text, points, anchors, from = 1) {
 
 function questionnaire(parts) {
   const form = config.questionnaire;
-  const blocks = [];
   const getters = {};
-  for (const inst of form.instruments) {
-    const qs = inst.items.map((it) => ({ index: it.index, ...scaleQuestion(it.text, inst.points, inst.anchors) }));
-    // Answers by position in the published questionnaire (items left out stay empty).
-    getters[inst.key] = () => {
-      const full = [];
-      for (const q of qs) full[q.index] = q.get();
-      return Array.from({ length: Math.max(0, ...qs.map((q) => q.index + 1)) }, (_, i) => full[i] ?? null);
-    };
-    blocks.push(h("div", { class: "q-block" },
-      h("p", { class: "small muted" }, `For each statement, choose from 1 (${inst.anchors[0].toLowerCase()}) to ${inst.points} (${inst.anchors[1].toLowerCase()}).`),
-      qs.map((q) => q.node)));
-  }
-  const own = {};
-  const ownNodes = form.own.map((q) => {
+  const nodes = form.questions.map((q) => {
     if (q.type === "rating") {
       const sq = scaleQuestion(q.text, q.max - q.min + 1, [q.low || "", q.high || ""], q.min);
-      own[q.id] = sq.get;
+      getters[q.id] = sq.get;
       return sq.node;
     }
     if (q.type === "multi") {
       const name = `own-${q.id}`;
       const boxes = q.options.map((o, i) => h("input", { type: "checkbox", name, id: `${name}-${i}`, value: o }));
-      own[q.id] = () => {
+      getters[q.id] = () => {
         const picked = boxes.filter((b) => b.checked).map((b) => b.value);
         return picked.length ? picked : null;
       };
@@ -237,25 +223,22 @@ function questionnaire(parts) {
     }
     if (q.type === "text") {
       const area = h("textarea", { id: `own-${q.id}`, rows: 3, maxlength: 2000 });
-      own[q.id] = () => area.value.trim() || null;
+      getters[q.id] = () => area.value.trim() || null;
       return h("div", { class: "q-item" }, h("label", { for: `own-${q.id}` }, q.text), area);
     }
     const choices = q.type === "yes_no" ? [["yes", "Yes"], ["no", "No"]] : q.options.map((o) => [o, o]);
     const name = `own-${q.id}`;
     let value = null;
-    own[q.id] = () => (q.type === "yes_no" ? (value === null ? null : value === "yes") : value);
+    getters[q.id] = () => (q.type === "yes_no" ? (value === null ? null : value === "yes") : value);
     return h("fieldset", { class: "q-item" }, h("legend", {}, q.text),
       h("div", { class: "q-choices" }, choices.map(([v, l], i) => h("label", { class: "q-choice", for: `${name}-${i}` },
         h("input", { type: "radio", name, id: `${name}-${i}`, value: v, onchange: () => { value = v; } }), ` ${l}`))));
   });
-  if (ownNodes.length) blocks.push(h("div", { class: "q-block" }, ownNodes));
   const error = h("div");
   const thanks = () => show(h("div", { class: "p-card" }, h("h1", {}, "Thank you"), h("p", {}, "Your answers have been saved. You can close this page.")));
   const send = h("button", { class: "primary", onclick: async () => {
-    const answers = Object.fromEntries(Object.entries(getters).map(([k, g]) => [k, g()]));
-    answers.own = Object.fromEntries(Object.entries(own).map(([k, g]) => [k, g()]).filter(([, v]) => v !== null));
-    const any = Object.values(answers).some((v) => (Array.isArray(v) ? v.some((x) => x !== null) : v && Object.keys(v).length));
-    if (!any) {
+    const answers = Object.fromEntries(Object.entries(getters).map(([k, g]) => [k, g()]).filter(([, v]) => v !== null));
+    if (!Object.keys(answers).length) {
       error.replaceChildren(notice("Please answer at least one question, or skip."));
       return;
     }
@@ -272,7 +255,7 @@ function questionnaire(parts) {
     h("h1", {}, "A few questions"),
     parts,
     form.intro ? h("p", {}, form.intro) : null,
-    blocks,
+    h("div", { class: "q-block" }, nodes),
     error,
     h("div", { class: "row", style: "margin-top:1rem" }, send,
       h("button", { class: "link-button", onclick: () => show(h("div", { class: "p-card" }, h("h1", {}, "Thank you"), h("p", {}, "The chat has ended. You can close this page."))) }, "Skip"))));

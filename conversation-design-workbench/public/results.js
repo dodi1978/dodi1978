@@ -54,9 +54,11 @@ async function measuresPage(body, projectId) {
   const by = params.get("by") ?? "";
   const kind = params.get("kind") ?? "";
   const judgedBy = params.get("judged") === "ai" ? "ai" : "human";
-  const data = await api("GET", `/api/projects/${projectId}/results/measures?${new URLSearchParams([["by", by], ["kind", kind], ["judged", judgedBy === "human" ? "" : judgedBy]].filter(([, v]) => v))}`);
+  const qParam = params.get("questionnaire") ?? "";
+  const data = await api("GET", `/api/projects/${projectId}/results/measures?${new URLSearchParams([["by", by], ["kind", kind], ["judged", judgedBy === "human" ? "" : judgedBy], ["questionnaire", qParam]].filter(([, v]) => v))}`);
   const groups = data.groups;
-  const nav = (changes) => go(projectId, "measures", new URLSearchParams(Object.entries({ by, kind, judged: judgedBy === "human" ? "" : judgedBy, ...changes })));
+  const nav = (changes) => go(projectId, "measures", new URLSearchParams(Object.entries({ by, kind, judged: judgedBy === "human" ? "" : judgedBy, questionnaire: qParam, ...changes })));
+  const chosenQ = data.questionnaires.find((q) => q.id === data.questionnaireId);
   const basis = (m) => (m.unit === "reply" || ["fallback", "latency", "bot_length"].includes(m.key) ? "reply" : m.key === "user_length" ? "message" : m.key.startsWith("csat") ? "rating" : m.key.startsWith("q_") ? "questionnaire" : "conversation");
 
   const row = (m) => h("tr", {},
@@ -95,7 +97,9 @@ async function measuresPage(body, projectId) {
         field("rm-kind", "Interactions", select("rm-kind", TYPES, kind, (v) => nav({ kind: v })))),
       h("div", { class: "grid-2" },
         field("rm-judged", "Judged measures use", select("rm-judged", CODERS, judgedBy, (v) => nav({ judged: v === "human" ? "" : v }))),
-        h("div")),
+        data.questionnaires.length
+          ? field("rm-questionnaire", "Questionnaire", select("rm-questionnaire", data.questionnaires.map((q) => [q.id, `${q.title}${q.deleted ? " (deleted)" : ""} – answered ${q.answered}×`]), data.questionnaireId, (v) => nav({ questionnaire: v })))
+          : h("div")),
       h("p", { class: "small muted" }, "Two kinds of measure from the Conversation Design Evals list. Measures from the records are calculated from what the app records (no coding needed): what happened. Judged measures come from coding with the Bot reply quality and Conversation outcomes sets: how good it was. Each value shows what it is based on: percentages show the count and the number it is out of; other values show the mean, the median in brackets, and n.")),
     h("div", { class: "card" },
       h("div", { class: "table-wrap" }, h("table", { class: "results-table" },
@@ -105,15 +109,17 @@ async function measuresPage(body, projectId) {
           data.measures.map(row),
           section("Judged (coded)", judgedNote ? `how good it was; ${judgedNote}` : "how good it was"),
           judgedRows,
-          section("Questionnaires", data.questionnairesReturned ? `what people said afterwards; ${plural(data.questionnairesReturned, "questionnaire")} returned` : "what people said afterwards"),
-          data.questionnaire.length
-            ? data.questionnaire.map(row)
-            : [h("tr", {}, h("td", { colspan: groups.length + 1, class: "small muted" },
-                "No questionnaire yet. Choose BUS-11, SUS, UMUX-LITE or your own questions under ", h("a", { href: `#/p/${projectId}/chat/questionnaire` }, "Chat → Questionnaire"), "; real users answer after the chat, and simulated users can answer in character."))])))),
+          section(chosenQ ? `Questionnaire: ${chosenQ.title}${chosenQ.deleted ? " (deleted)" : ""}` : "Questionnaires", data.questionnairesReturned ? `what people said afterwards; answered in ${plural(data.questionnairesReturned, "conversation")}` : "what people said afterwards"),
+          !data.questionnaires.length
+            ? [h("tr", {}, h("td", { colspan: groups.length + 1, class: "small muted" },
+                "No questionnaires yet. Put one together under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), "; real users answer it after the chat, and simulated users can answer it in character."))]
+            : !data.questionnairesReturned
+              ? [h("tr", {}, h("td", { colspan: groups.length + 1, class: "small muted" }, "Nobody has answered this questionnaire yet (in these interactions)."))]
+              : data.questionnaire.map(row))))),
     h("div", { class: "card" }, h("h2", {}, "How each measure is calculated"),
       h("h3", {}, "From the records"), h("dl", { class: "measure-defs" }, defs(data.measures)),
       h("h3", {}, "Judged (coded)"), h("dl", { class: "measure-defs" }, defs(data.judged)),
-      data.questionnaire.length ? [h("h3", {}, "Questionnaires"), h("dl", { class: "measure-defs" }, defs(data.questionnaire))] : null));
+      data.questionnaire.length ? [h("h3", {}, chosenQ ? `Questionnaire: ${chosenQ.title}` : "Questionnaires"), h("dl", { class: "measure-defs" }, defs(data.questionnaire))] : null));
 }
 
 // ---------- coded results ----------

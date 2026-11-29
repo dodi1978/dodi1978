@@ -548,16 +548,12 @@ function simulatePanel(ctx) {
   [count, ...Object.values(scen)].forEach((el) => el.addEventListener("input", updateMix));
   updateMix();
   const start = h("button", { class: "primary", type: "submit" }, "Run simulation");
-  const askQ = h("input", { type: "checkbox", id: "sim-q", style: "width:auto" });
-  const qNote = h("span", { class: "hint" }, " (checking whether a questionnaire is set up…)");
-  api("GET", `/api/projects/${projectId}/questionnaire`).then(({ questionnaire: q, instruments }) => {
-    const names = [...q.instruments.map((k) => instruments[k].name.split(" (")[0]), ...(q.own.length ? [`${q.own.length} own question${q.own.length === 1 ? "" : "s"}`] : [])];
-    if (names.length) qNote.textContent = ` (${names.join(", ")}; one more AI call per conversation)`;
-    else {
-      askQ.disabled = true;
-      fill(qNote, " – set up the questions first under ", h("a", { href: `#/p/${projectId}/chat/questionnaire` }, "Chat → Questionnaire"), ".");
-    }
-  }).catch(() => { qNote.textContent = ""; });
+  // The questionnaire simulated users fill in at the end (optional).
+  const askQ = h("select", { id: "sim-q" }, h("option", { value: "" }, "No questionnaire"));
+  api("GET", `/api/projects/${projectId}/questionnaires`).then(({ questionnaires }) => {
+    fill(askQ, h("option", { value: "" }, questionnaires.length ? "No questionnaire" : "No questionnaire (none created yet)"),
+      questionnaires.map((q) => h("option", { value: q.id, disabled: !q.questions.length }, `${q.title} (${q.questions.length} question${q.questions.length === 1 ? "" : "s"})`)));
+  }).catch(() => {});
   return h("form", { onsubmit: async (e) => {
     e.preventDefault();
     const personaIds = boxes.filter((b) => b.checked).map((b) => b.value);
@@ -567,7 +563,7 @@ function simulatePanel(ctx) {
         kind: "simulated", botVersionId: version.value, personaIds, count: Number(count.value),
         minTurns: Number(minTurns.value), maxTurns: Number(maxTurns.value), simulatorModel: model.value, label: label.value,
         scenarios: { askHuman: Number(scen.askHuman.value), giveUp: Number(scen.giveUp.value), misread: Number(scen.misread.value) },
-        questionnaire: askQ.checked,
+        questionnaireId: askQ.value || null,
       });
       done();
       await runWithProgress(area, conversationIds, refresh);
@@ -594,7 +590,8 @@ function simulatePanel(ctx) {
         h("div", {}, h("label", { for: "sc-giveup" }, "User gives up partway"), scen.giveUp, h("div", { class: "hint" }, "Leaves without a word.")),
         h("div", {}, h("label", { for: "sc-misread" }, "User misreads a reply"), scen.misread),
         h("div", {}, h("label", {}, "Normal conversations"), h("div", { class: "mix-normal" }, normal), mixNote))),
-    h("label", { class: "check", for: "sim-q" }, askQ, " Simulated users fill in the questionnaire at the end, in character", qNote),
+    h("div", { class: "field" }, h("label", { for: "sim-q" }, "Questionnaire the simulated users fill in at the end, in character"), askQ,
+      h("div", { class: "hint" }, "Choose “No questionnaire” to skip it; otherwise one more AI call per conversation. Create questionnaires under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), ".")),
     h("p", { class: "hint" }, "Each user message takes two AI calls (the user, then your bot), plus one for the satisfaction rating at the end. Watch the cost on the Overview page; you can stop a run at any time and continue it later."),
     start);
 }
@@ -854,12 +851,13 @@ export async function interactionsTab(body, projectId, _overview, extra = []) {
   if (extra[0]) return conversationDetail(body, projectId, extra[0]);
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const query = new URLSearchParams([...params].filter(([, v]) => v));
-  const [{ conversations }, all, { runs }, { personas }, { versions }] = await Promise.all([
+  const [{ conversations }, all, { runs }, { personas }, { versions }, { questionnaires }] = await Promise.all([
     api("GET", `/api/projects/${projectId}/conversations?${query}`),
     query.toString() ? api("GET", `/api/projects/${projectId}/conversations`) : null,
     api("GET", `/api/projects/${projectId}/runs`),
     api("GET", `/api/projects/${projectId}/personas`),
     api("GET", `/api/projects/${projectId}/bot`),
+    api("GET", `/api/projects/${projectId}/questionnaires`),
   ]);
   const everything = all?.conversations ?? conversations;
 
@@ -877,7 +875,8 @@ export async function interactionsTab(body, projectId, _overview, extra = []) {
     filterSelect("personaId", "Persona", personas.map((p) => [p.id, p.name])),
     filterSelect("versionId", "Bot version", versions.map((v) => [v.id, `v${v.versionNo}${v.label ? ` – ${v.label}` : ""}`])),
     filterSelect("runId", "Run", runs.map((r) => [r.id, r.label])),
-    filterSelect("scenario", "Scenario", Object.entries(SCENARIO_LABELS)));
+    filterSelect("scenario", "Scenario", Object.entries(SCENARIO_LABELS)),
+    filterSelect("questionnaireId", "Questionnaire answered", questionnaires.map((q) => [q.id, q.title])));
   const rows = conversations.map((c) => h("tr", { class: "clickable", onclick: () => (location.hash = `#/p/${projectId}/interactions/${c.id}`) },
     h("td", {}, h("a", { href: `#/p/${projectId}/interactions/${c.id}`, onclick: (e) => e.stopPropagation() }, c.title || "(untitled)")),
     h("td", {}, kindBadge(c)),
@@ -922,26 +921,51 @@ export async function interactionsTab(body, projectId, _overview, extra = []) {
 
 const Q_NAMES = { bus11: "BUS-11", sus: "SUS", umux_lite: "UMUX-LITE" };
 const BUS_FACTORS = { accessibility: "accessibility", functions: "quality of functions", conversation: "conversation and information", privacy: "privacy and security", time: "time response" };
+const ITEM_POINTS = { bus11: 5, sus: 5, umux_lite: 7 };
 
-function questionnaireView(q) {
+// Answers from the first version (by questionnaire, not by question) in the current form.
+function legacyRecord(q) {
+  if (!q || q.questions) return q;
+  const questions = [];
+  const answers = {};
+  for (const [k, list] of Object.entries(q.answers ?? {})) {
+    if (k === "own" || !Array.isArray(list)) continue;
+    list.forEach((v, i) => {
+      if ((q.removed?.[k] ?? []).includes(i)) return;
+      questions.push({ id: `${k}_${i + 1}`, kind: "item", source: k, index: i, text: q.asked?.[k]?.[i] ?? `Item ${i + 1}` });
+      if (v !== null) answers[`${k}_${i + 1}`] = v;
+    });
+  }
+  for (const o of q.own ?? []) {
+    questions.push({ ...o, kind: "own" });
+    if (q.answers?.own?.[o.id] !== undefined) answers[o.id] = q.answers.own[o.id];
+  }
+  return { ...q, title: q.title ?? "Questionnaire", questions, answers };
+}
+
+function questionnaireView(raw, projectId) {
+  const q = legacyRecord(raw);
   if (!q) return null;
-  const scoreLine = Object.entries(q.scores ?? {}).map(([k, s]) => `${Q_NAMES[k] ?? k} ${s.score}`).join(" · ");
-  const tables = Object.entries(q.answers ?? {}).filter(([k]) => k !== "own").map(([k, answers]) => {
-    const items = q.asked?.[k] ?? [];
-    const s = q.scores?.[k];
-    return h("div", { class: "q-answers" },
-      h("h4", {}, Q_NAMES[k] ?? k, s ? h("span", { class: "muted" }, ` – score ${s.score} of 100${s.factors ? `; factors (1–5): ${Object.entries(s.factors).map(([f, v]) => `${BUS_FACTORS[f] ?? f} ${v}`).join(", ")}` : ""}`) : h("span", { class: "muted" }, (q.removed?.[k] ?? []).length && k !== "bus11" ? " – items were left out, so no standard score" : " – not every item answered, so no score")),
-      s?.adapted ? h("p", { class: "small muted" }, `Adapted: scored on the ${s.items} items asked.`) : null,
-      h("div", { class: "table-wrap" }, h("table", { class: "small" }, h("tbody", {}, answers.map((a, i) => ((q.removed?.[k] ?? []).includes(i) ? null : h("tr", {}, h("td", {}, items[i] ?? `Item ${i + 1}`), h("td", { class: "num-cell" }, a === null ? "–" : String(a)))))))));
-  });
-  const own = q.answers?.own ? h("div", { class: "q-answers" }, h("h4", {}, "Your own questions"),
-    h("dl", { class: "q-own" }, (q.own ?? []).flatMap((o) => [h("dt", {}, o.text), h("dd", {}, (() => {
-      const v = q.answers.own[o.id];
-      return v === true ? "Yes" : v === false ? "No" : Array.isArray(v) ? v.join("; ") : o.type === "rating" ? `${v} (${o.min}–${o.max})` : String(v);
-    })())]))) : null;
+  const scoreLine = Object.entries(q.scores ?? {}).map(([k, s]) => `${Q_NAMES[k] ?? k} ${s.score}${s.adapted ? " (adapted)" : ""}`).join(" · ");
+  const answerText = (x, v) => {
+    if (v === undefined || v === null) return "–";
+    if (v === true) return "Yes";
+    if (v === false) return "No";
+    if (Array.isArray(v)) return v.join("; ");
+    if (x.kind === "item") return `${v} (1–${ITEM_POINTS[x.source] ?? 5})`;
+    if (x.type === "rating") return `${v} (${x.min}–${x.max})`;
+    return String(v);
+  };
+  const scores = Object.entries(q.scores ?? {}).map(([k, s]) => h("li", {}, h("strong", {}, `${Q_NAMES[k] ?? k}: ${s.score} of 100`),
+    s.adapted ? ` (adapted, from ${s.items} items)` : "",
+    s.factors ? h("span", { class: "muted" }, `; factors (1–5): ${Object.entries(s.factors).map(([f, v]) => `${BUS_FACTORS[f] ?? f} ${v}`).join(", ")}`) : null));
   return h("details", { class: "questionnaire-answers" },
-    h("summary", {}, `Questionnaire (${q.by === "simulated" ? "answered by the simulated user, in character" : "answered by the participant"})${scoreLine ? `: ${scoreLine}` : ""}`),
-    tables, own);
+    h("summary", {}, `${q.title || "Questionnaire"} (${q.by === "simulated" ? "answered by the simulated user, in character" : "answered by the participant"})${scoreLine ? `: ${scoreLine}` : ""}`),
+    q.questionnaireId ? h("p", { class: "small" }, h("a", { href: `#/p/${projectId}/questionnaires/${q.questionnaireId}` }, "Open the questionnaire"), " · ", h("a", { href: `#/p/${projectId}/results/measures?questionnaire=${q.questionnaireId}` }, "Results for this questionnaire")) : null,
+    scores.length ? h("ul", { class: "small" }, scores) : null,
+    h("div", { class: "table-wrap" }, h("table", { class: "small q-answers" }, h("tbody", {}, (q.questions ?? []).map((x) => h("tr", {},
+      h("td", {}, x.text, x.kind === "item" ? h("span", { class: "muted" }, ` (${Q_NAMES[x.source] ?? x.source} ${x.index + 1})`) : null),
+      h("td", { class: "num-cell" }, answerText(x, q.answers?.[x.id]))))))));
 }
 
 // ---------- table read ----------
@@ -1078,7 +1102,7 @@ async function conversationDetail(body, projectId, conversationId) {
           })))),
         h("p", { class: "hint" }, `Framework: ${meta.framework.name}. These are the simulated user's own perceptions, not an evaluation.`))
     : null;
-  const questionnaire = questionnaireView(meta.questionnaire);
+  const questionnaire = questionnaireView(meta.questionnaire, projectId);
   if (meta.plan) fact("Scenario (planned)", scenarioText(meta.plan));
   fact("Note", meta.note);
   if (meta.kind === "real") {
