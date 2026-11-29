@@ -1,9 +1,10 @@
 // Conversation Design Workbench: browser side. Plain JavaScript, no build step.
 
-import { state, h, api, toast, fail, when, money, plural, setCrumbs, fill, render, busy, confirmDialog, showDialog, passageView, messageView } from "./ui.js";
+import { state, h, api, toast, fail, when, money, plural, setCrumbs, fill, render, busy, confirmDialog, showDialog, passageView, messageView, exportMenu } from "./ui.js";
 import { interactionsTab, createTab } from "./interactions.js";
 import { resultsTab } from "./results.js";
 import { questionnairesTab } from "./questionnaire.js";
+import { exportsTab } from "./exports.js";
 import { codingTab } from "./coding.js";
 
 const app = document.getElementById("app");
@@ -126,6 +127,7 @@ const TABS = [
   ["interactions", "Interactions"],
   ["coding", "Coding"],
   ["results", "Results"],
+  ["exports", "Exports"],
 ];
 
 // Addresses from before the menu was reorganised still work.
@@ -143,7 +145,7 @@ async function projectPage(projectId, tab, extra) {
     TABS.map(([key, label]) => h("a", { href: `#/p/${projectId}/${key}`, class: key === tab ? "active" : "", "aria-current": key === tab ? "page" : null }, label)));
   const body = h("div");
   render(h("h1", {}, project.name), tabs, body);
-  const pages = { overview: overviewTab, design: designTab, chat: chatTab, questionnaires: questionnairesTab, create: createTab, interactions: interactionsTab, coding: codingTab, results: resultsTab };
+  const pages = { overview: overviewTab, design: designTab, chat: chatTab, questionnaires: questionnairesTab, create: createTab, interactions: interactionsTab, coding: codingTab, results: resultsTab, exports: exportsTab };
   await (pages[tab] ?? overviewTab)(body, projectId, data, extra);
 }
 
@@ -156,6 +158,10 @@ async function designTab(body, projectId, data, extra = []) {
   fill(body,
     h("nav", { class: "subtabs", "aria-label": "Chatbot design sections" },
       DESIGN_PARTS.map(([key, label]) => h("a", { href: `#/p/${projectId}/design/${key}`, class: key === part ? "active" : "", "aria-current": key === part ? "page" : null }, label))),
+    h("div", { class: "row export-bar" }, h("span", { class: "spacer" }), exportMenu([
+      ["Chatbot (Excel)", `/api/projects/${projectId}/export/setup?part=bot`, "Bot versions and instructions, documents, knowledge base passages"],
+      ["Chatbot (JSON)", `/api/projects/${projectId}/export/setup?part=bot&format=json`],
+    ])),
     inner);
   if (part === "settings") await botTab(inner, projectId, data);
   else await documentsTab(inner, projectId, data);
@@ -737,7 +743,13 @@ async function realChatTab(body, projectId) {
       : h("p", { class: "small muted" }, "No chats yet. They appear here as soon as participants use the link."));
 
   const settings = h("div");
-  fill(body, ...setupNotices(), linkCard, settings, recent);
+  fill(body, ...setupNotices(),
+    h("div", { class: "row export-bar" }, h("span", { class: "spacer" }), exportMenu([
+      ["Real-user conversations (Excel)", `/api/projects/${projectId}/export?kind=real`, "All the data for chats with real users"],
+      ["Real-user conversations (NVivo package)", `/api/projects/${projectId}/export/nvivo?kind=real`],
+      ["Chat settings and runs (Excel)", `/api/projects/${projectId}/export/setup?part=chat`],
+    ])),
+    linkCard, settings, recent);
   shareSettings(settings, projectId, versions, s, reload);
 }
 

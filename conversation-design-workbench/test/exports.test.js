@@ -44,7 +44,7 @@ test("the Excel workbook has every level, with codes and questionnaire answers",
   assert.match(res.headers.get("content-type"), /spreadsheetml/);
   assert.match(res.headers.get("content-disposition"), /clinic-bot-pilot-\d{4}-\d{2}-\d{2}\.xlsx/);
   const sheets = await readXlsxFile(Buffer.from(await res.arrayBuffer()));
-  assert.deepEqual(sheets.map((s) => s.sheet), ["About", "Conversations", "Messages", "Codes", "Q – Pilot questions", "Codebook"]);
+  assert.deepEqual(sheets.map((s) => s.sheet), ["About", "Conversations", "Messages", "Codes", "Passages", "Q – Pilot questions", "Codebook"]);
 
   const convs = rowsAsObjects(sheetOf(sheets, "Conversations"));
   const real = convs.find((r) => r.conversation_id === realId);
@@ -150,4 +150,71 @@ test("downloads need the passphrase", async (t) => {
   t.after(() => ctx.db.close());
   const res = await ctx.raw("/api/projects/x/export");
   assert.equal(res.status, 401);
+});
+
+test("the project's setup, single conversations and questionnaires can be exported", async (t) => {
+  const { raw, call, projectId, realId, qn } = await setup(t);
+  await call("POST", `/api/projects/${projectId}/personas`, { name: "Anxious carer", description: "Books for her mother.", rapport: { autonomy: { importance: "high", note: "Wants to choose" } } });
+  const setupBook = await readXlsxFile(Buffer.from(await (await raw(`/api/projects/${projectId}/export/setup`)).arrayBuffer()));
+  assert.deepEqual(setupBook.map((s) => s.sheet), ["Project", "Bot versions", "Documents", "Knowledge base passages", "Personas", "Rapport framework", "Questionnaires", "Real-user chat", "Runs"]);
+  const personas = rowsAsObjects(sheetOf(setupBook, "Personas"));
+  assert.equal(personas[0]["Autonomy: importance"], "high");
+  assert.match(rowsAsObjects(sheetOf(setupBook, "Bot versions"))[0]["system instructions"], /assistant/);
+  assert.match(sheetOf(setupBook, "Knowledge base passages")[1][2], /cancel up to 24 hours/);
+  const onlyPersonas = await readXlsxFile(Buffer.from(await (await raw(`/api/projects/${projectId}/export/setup?part=personas`)).arrayBuffer()));
+  assert.deepEqual(onlyPersonas.map((s) => s.sheet), ["Personas", "Rapport framework"]);
+  const json = JSON.parse(await (await raw(`/api/projects/${projectId}/export/setup?format=json`)).text());
+  assert.equal(json.format, "conversation-design-workbench/project-setup");
+  assert.equal(json.realUserChat.token, undefined, "the secret link is not exported");
+  assert.equal(json.documents[0].passages.length, 1);
+
+  const transcript = await (await raw(`/api/conversations/${realId}/export?format=txt`)).text();
+  assert.match(transcript, / 1 {2}USER: I want to cancel Tuesday/);
+  assert.match(transcript, /QUESTIONNAIRE: Pilot questions[\s\S]*What for\?: Cancelling/);
+  const one = await readXlsxFile(Buffer.from(await (await raw(`/api/conversations/${realId}/export`)).arrayBuffer()));
+  assert.ok(one.some((s) => s.sheet === "Passages"), "the passages the bot was given");
+  assert.equal(rowsAsObjects(sheetOf(one, "Conversations")).length, 1);
+
+  const questions = await (await raw(`/api/questionnaires/${qn.id}/export?format=csv`)).text();
+  assert.match(questions, /umux_lite_1,UMUX-LITE item 1,This system's capabilities/);
+  const answers = await (await raw(`/api/questionnaires/${qn.id}/export?part=answers&format=csv`)).text();
+  assert.match(answers, /Cancelling/);
+
+  const zip = unzipSync(new Uint8Array(await (await raw(`/api/projects/${projectId}/export/archive`)).arrayBuffer()));
+  const names = Object.keys(zip).map((n) => n.replace(/^[^/]+\//, "")).sort();
+  for (const n of ["README.txt", "data.xlsx", "setup.xlsx", "nvivo/GUIDE.txt", "code-sets/ccsarp-requests.json", "code-sets/ccsarp-requests.qdc"]) assert.ok(names.includes(n), n);
+});
+
+test("the results pages are exported as shown", async (t) => {
+  const { raw, projectId, set } = await setup(t);
+  const measures = await readXlsxFile(Buffer.from(await (await raw(`/api/projects/${projectId}/results/measures/export?by=type`)).arrayBuffer()));
+  assert.deepEqual(measures.map((s) => s.sheet), ["Measures", "Definitions"]);
+  const m = rowsAsObjects(sheetOf(measures, "Measures"));
+  assert.equal(m.find((r) => r.measure === "Conversations")["All: value"], 2);
+  assert.ok(m.find((r) => r.measure === "CSAT: satisfied (4–5)")["Real users: value"] === 100, "percentages as 0–100");
+  assert.ok(m.some((r) => r.section === "Questionnaire: Pilot questions"));
+
+  const coded = await (await raw(`/api/code-sets/${set.id}/by-group/export?coder=both&format=csv`)).text();
+  assert.match(coded, /code,category,superior category,You: count,You: %,AI: count,AI: %/);
+  assert.match(coded, /Head act strategy,7 Query preparatory,Conventionally indirect,1,100/);
+  const agreement = await readXlsxFile(Buffer.from(await (await raw(`/api/code-sets/${set.id}/agreement/export`)).arrayBuffer()));
+  assert.deepEqual(agreement.map((s) => s.sheet), ["Agreement", "Disagreements"]);
+  const dis = rowsAsObjects(sheetOf(agreement, "Disagreements"));
+  assert.ok(dis.some((d) => d.code === "Head act strategy" && d.you === "Conventionally indirect › 7 Query preparatory" && d["your note"] === "Ability question"));
+  const found = await (await raw(`/api/projects/${projectId}/find/export?q=cancel&format=csv`)).text();
+  assert.match(found, /Could you possibly tell me how to cancel\?/);
+});
+
+test("every export is recorded in the export history", async (t) => {
+  const { raw, call, projectId, set } = await setup(t);
+  await raw(`/api/projects/${projectId}/export?kind=real`);
+  await raw(`/api/code-sets/${set.id}/export?format=qdc`);
+  await raw(`/api/projects/${projectId}/export/nvivo`);
+  const h = (await call("GET", `/api/projects/${projectId}/exports`)).data.exports;
+  assert.deepEqual(h.map((x) => x.label), ["NVivo package", "Code set “CCSARP: requests” (REFI-QDA codebook)", "Data: all sheets (Excel)"]);
+  assert.match(h[2].details, /1 conversations; type: Real users/);
+  assert.equal(h[2].path, `/api/projects/${projectId}/export?kind=real`, "so it can be downloaded again");
+  assert.ok(h.every((x) => x.bytes > 0 && x.fileName));
+  await call("DELETE", `/api/projects/${projectId}/exports`);
+  assert.equal((await call("GET", `/api/projects/${projectId}/exports`)).data.exports.length, 0);
 });

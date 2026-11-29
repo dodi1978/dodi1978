@@ -11,15 +11,17 @@ import { UNIT_TYPES, CODE_TYPES, sanitiseCode } from "./codebooks.js";
 import { INSTRUMENTS, normaliseRecord } from "./questionnaires.js";
 import { KIND_LABELS, kindOf } from "./results.js";
 import { DEFAULT_MODEL } from "./pricing.js";
+import { frameworkOf } from "./framework.js";
+import { DEFAULT_BOT } from "./rag.js";
 
 const CODE_SET_FORMAT = "conversation-design-workbench/code-set";
 
 // ---------- helpers ----------
 
-const slug = (s) => String(s ?? "").toLowerCase().normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/[\s_]+/g, "-").slice(0, 50) || "export";
-const today = () => new Date().toISOString().slice(0, 10);
+export const slug = (s) => String(s ?? "").toLowerCase().normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/[\s_]+/g, "-").slice(0, 50) || "export";
+export const today = () => new Date().toISOString().slice(0, 10);
 
-function download(body, fileName, type) {
+export function download(body, fileName, type) {
   return new Response(body, {
     status: 200,
     headers: {
@@ -31,7 +33,7 @@ function download(body, fileName, type) {
 }
 
 // A table: { name, columns: [{ key, header, note? }], rows: [{ key: value }] }.
-function toCsv(table) {
+export function toCsv(table) {
   const cell = (v) => {
     if (v === null || v === undefined) return "";
     const s = v instanceof Date ? v.toISOString() : String(v);
@@ -63,7 +65,7 @@ function sheetName(name, used) {
   return out;
 }
 
-async function workbook(tables) {
+export async function workbook(tables) {
   const used = new Set();
   return Buffer.from(await writeExcelFile(tables.map((t) => ({
     data: sheetData(t),
@@ -119,6 +121,8 @@ export async function loadExportData(db, projectId, q = new URLSearchParams()) {
   if (q.get("runId")) add("c.run_id = ?", q.get("runId"));
   if (q.get("versionId")) add("c.bot_version_id = ?", q.get("versionId"));
   if (q.get("questionnaireId")) add("c.meta->'questionnaire'->>'questionnaireId' = ?", q.get("questionnaireId"));
+  if (q.get("scenario")) add("COALESCE(c.meta->'plan'->>'scenario', '') = ?", q.get("scenario"));
+  if (q.get("conversationId")) add("c.id = ?", q.get("conversationId"));
   const convs = await db.query(
     `SELECT c.*, v.version_no, r.label AS run_label FROM conversations c
        LEFT JOIN bot_versions v ON v.id = c.bot_version_id LEFT JOIN runs r ON r.id = c.run_id
@@ -426,6 +430,170 @@ function filterText(q) {
     .filter(([k]) => q.get(k)).map(([k, l]) => `${l}: ${k === "kind" ? KIND_LABELS[q.get(k)] ?? q.get(k) : q.get(k)}`).join("; ");
 }
 
+// The passages the bot was given for each reply (from its knowledge base search).
+function passagesTable(data) {
+  const convById = Object.fromEntries(data.convs.map((c) => [c.id, c]));
+  const rows = [];
+  for (const m of data.messages) {
+    if (m.role === "user" || !Array.isArray(m.meta?.passages)) continue;
+    const c = convById[m.conversation_id] ?? {};
+    m.meta.passages.forEach((p, i) => rows.push({
+      conversation_id: m.conversation_id, conversation: c.title ?? "", message_no: m.idx + 1, rank: i + 1,
+      document: p.documentTitle ?? "", passage_no: typeof p.idx === "number" ? p.idx + 1 : null,
+      score: typeof p.score === "number" ? Math.round(p.score * 1000) / 1000 : null, text: p.text ?? "", message_id: m.id,
+    }));
+  }
+  return {
+    name: "Passages",
+    columns: [
+      { key: "conversation_id", header: "conversation_id", width: 38 }, { key: "conversation", header: "conversation", width: 24 },
+      { key: "message_no", header: "bot reply (message no.)", width: 10 }, { key: "rank", header: "rank", width: 6 },
+      { key: "document", header: "document", width: 24 }, { key: "passage_no", header: "passage no.", width: 8 },
+      { key: "score", header: "search score", width: 8 }, { key: "text", header: "passage text", width: 70 }, { key: "message_id", header: "message_id", width: 38 },
+    ],
+    rows,
+  };
+}
+
+// ---------- the project's setup: chatbot, personas, framework, questionnaires, settings ----------
+
+const kv = (name, pairs) => ({ name, columns: [{ key: "k", header: "setting", width: 28 }, { key: "v", header: "value", width: 90 }], rows: pairs.map(([k, v]) => ({ k, v: v ?? "" })) });
+const botRow = (label, s = {}, extra = {}) => ({
+  version: label, model: s.model ?? DEFAULT_BOT.model, effort: s.effort ?? DEFAULT_BOT.effort, top_k: s.topK ?? DEFAULT_BOT.topK, max_tokens: s.maxTokens ?? DEFAULT_BOT.maxTokens,
+  no_answer: s.noAnswerMessage ?? DEFAULT_BOT.noAnswerMessage, system_prompt: s.systemPrompt ?? DEFAULT_BOT.systemPrompt, ...extra,
+});
+
+export async function setupData(db, project) {
+  const [versions, documents, chunks, personas, questionnaires, runs] = await Promise.all([
+    db.query("SELECT * FROM bot_versions WHERE project_id = $1 ORDER BY version_no", [project.id]),
+    db.query("SELECT * FROM documents WHERE project_id = $1 ORDER BY created_at", [project.id]),
+    db.query("SELECT document_id, idx, text FROM chunks WHERE project_id = $1 ORDER BY document_id, idx", [project.id]),
+    db.query("SELECT * FROM personas WHERE project_id = $1 ORDER BY created_at", [project.id]),
+    db.query("SELECT * FROM questionnaires WHERE project_id = $1 ORDER BY created_at", [project.id]),
+    db.query("SELECT * FROM runs WHERE project_id = $1 ORDER BY created_at", [project.id]),
+  ]);
+  return { project, versions, documents, chunks, personas, questionnaires, runs, framework: frameworkOf(project) };
+}
+
+export function setupTables(d, parts = ["project", "bot", "personas", "questionnaires", "chat"]) {
+  const tables = [];
+  const has = (p) => parts.includes(p);
+  if (has("project")) {
+    tables.push(kv("Project", [["Name", d.project.name], ["Description", d.project.description], ["Created", new Date(d.project.created_at).toISOString().slice(0, 16).replace("T", " ")], ["Exported", new Date().toISOString().slice(0, 16).replace("T", " ") + " (UTC)"]]));
+  }
+  if (has("bot")) {
+    tables.push({
+      name: "Bot versions",
+      columns: [
+        { key: "version", header: "version", width: 12 }, { key: "label", header: "label", width: 18 }, { key: "created", header: "saved", width: 18 },
+        { key: "model", header: "model", width: 18 }, { key: "effort", header: "effort", width: 8 }, { key: "top_k", header: "passages per message", width: 10 },
+        { key: "max_tokens", header: "max reply tokens", width: 10 }, { key: "no_answer", header: "no-answer message", width: 40 }, { key: "system_prompt", header: "system instructions", width: 90 },
+      ],
+      rows: [
+        ...d.versions.map((v) => botRow(`v${v.version_no}`, v.settings, { label: v.label, created: new Date(v.created_at) })),
+        botRow("draft (not saved as a version)", d.project.bot_draft ?? {}, { label: "" }),
+      ],
+    });
+    const docTitle = Object.fromEntries(d.documents.map((x) => [x.id, x.title]));
+    tables.push({
+      name: "Documents",
+      columns: [{ key: "title", header: "title", width: 30 }, { key: "type", header: "source", width: 10 }, { key: "ref", header: "file or web address", width: 40 }, { key: "chars", header: "characters", width: 10 }, { key: "chunks", header: "passages", width: 10 }, { key: "added", header: "added", width: 18 }],
+      rows: d.documents.map((x) => ({ title: x.title, type: x.source_type, ref: x.source_ref, chars: x.char_count, chunks: x.chunk_count, added: new Date(x.created_at) })),
+    });
+    tables.push({
+      name: "Knowledge base passages",
+      columns: [{ key: "document", header: "document", width: 30 }, { key: "no", header: "passage no.", width: 10 }, { key: "text", header: "text", width: 100 }],
+      rows: d.chunks.map((c) => ({ document: docTitle[c.document_id] ?? "", no: c.idx + 1, text: c.text })),
+    });
+  }
+  if (has("personas")) {
+    const dims = d.framework.dimensions;
+    tables.push({
+      name: "Personas",
+      columns: [
+        { key: "name", header: "name", width: 24 }, { key: "description", header: "description", width: 50 }, { key: "goal", header: "goal", width: 30 },
+        { key: "style", header: "how they write", width: 40 }, { key: "language", header: "language background", width: 24 }, { key: "adversarial", header: "adversarial", width: 10 },
+        ...dims.flatMap((x) => [{ key: `imp_${x.key}`, header: `${x.name}: importance`, width: 12 }, { key: `note_${x.key}`, header: `${x.name}: note`, width: 30 }]),
+        { key: "created", header: "created", width: 18 },
+      ],
+      rows: d.personas.map((p) => ({
+        name: p.data.name, description: p.data.description, goal: p.data.goal, style: p.data.communicationStyle, language: p.data.languageBackground, adversarial: p.data.adversarial ? "yes" : "no",
+        ...Object.fromEntries(dims.flatMap((x) => [[`imp_${x.key}`, p.data.rapport?.[x.key]?.importance ?? ""], [`note_${x.key}`, p.data.rapport?.[x.key]?.note ?? ""]])),
+        created: new Date(p.created_at),
+      })),
+    });
+    tables.push({
+      name: "Rapport framework",
+      columns: [{ key: "dimension", header: "dimension", width: 18 }, { key: "definition", header: "definition", width: 60 }, { key: "kind", header: "behaviour", width: 14 }, { key: "behaviour", header: "", width: 60 }],
+      rows: d.framework.dimensions.flatMap((x) => [
+        { dimension: x.name, definition: x.definition },
+        ...x.builds.map((b) => ({ dimension: x.name, kind: "builds rapport", behaviour: b })),
+        ...x.breaks.map((b) => ({ dimension: x.name, kind: "breaks rapport", behaviour: b })),
+      ]),
+    });
+  }
+  if (has("questionnaires")) tables.push(questionnaireQuestionsTable(d.questionnaires));
+  if (has("chat")) {
+    const s = d.project.share ?? {};
+    tables.push(kv("Real-user chat", [
+      ["Link switched on", s.enabled ? "yes" : "no"], ["Title shown", s.title], ["Information before the chat", s.welcome],
+      ["Consent asked", s.requireConsent ? "yes" : "no"], ["Consent statement", s.consentText], ["Satisfaction rating asked", s.askRating ? "yes" : "no"],
+      ["“Talk to a person” button", s.offerHuman ? "yes" : "no"], ["Message after “Talk to a person”", s.humanMessage],
+      ["Questionnaire after the chat", d.questionnaires.find((q) => q.id === s.questionnaireId)?.data?.title ?? "none"],
+      ["Most chats per 24 hours", s.dailyLimit], ["Most messages per chat", s.maxMessages],
+    ]));
+    tables.push({
+      name: "Runs",
+      columns: [{ key: "label", header: "run", width: 40 }, { key: "kind", header: "kind", width: 14 }, { key: "created", header: "started", width: 18 }, { key: "settings", header: "settings", width: 90 }],
+      rows: d.runs.map((r) => ({ label: r.label, kind: r.kind === "simulated" ? "simulation" : r.kind === "questions" ? "test questions" : r.kind, created: new Date(r.created_at), settings: Object.entries(r.settings ?? {}).filter(([k]) => !/Id$|Ids$/.test(k)).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join("; ") })),
+    });
+  }
+  return tables;
+}
+
+function questionnaireQuestionsTable(rows) {
+  const out = [];
+  for (const q of rows) {
+    out.push({ questionnaire: q.data.title, no: null, id: "", kind: "introduction", text: q.data.intro });
+    q.data.questions.forEach((x, i) => out.push({
+      questionnaire: q.data.title, no: i + 1, id: x.id, kind: x.kind === "item" ? `${INSTRUMENTS[x.source]?.name.split(" (")[0] ?? x.source} item ${x.index + 1}` : x.type,
+      text: x.text,
+      answer: x.kind === "item" ? `1–${INSTRUMENTS[x.source]?.points} (${INSTRUMENTS[x.source]?.anchors.join(" … ").toLowerCase()})` : x.type === "rating" ? `${x.min}–${x.max}${x.low || x.high ? ` (${x.low || "…"} … ${x.high || "…"})` : ""}` : x.options ? x.options.join("; ") : x.type === "yes_no" ? "yes / no" : "free text",
+    }));
+  }
+  return {
+    name: "Questionnaires",
+    columns: [{ key: "questionnaire", header: "questionnaire", width: 26 }, { key: "no", header: "no.", width: 6 }, { key: "id", header: "question id", width: 12 }, { key: "kind", header: "kind", width: 18 }, { key: "text", header: "question", width: 60 }, { key: "answer", header: "answer scale or options", width: 40 }],
+    rows: out,
+  };
+}
+
+// ---------- sending files, with a record in the export history ----------
+
+export async function logExport(db, projectId, url, label, fileName, bytes, details = "") {
+  try {
+    await db.query("INSERT INTO export_log (id, project_id, label, path, file_name, bytes, details) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      [randomUUID(), projectId, String(label).slice(0, 300), `${url.pathname}${url.search}`.slice(0, 2000), fileName.slice(0, 300), bytes, String(details).slice(0, 1000)]);
+  } catch (err) {
+    console.error("export log", err);
+  }
+}
+
+// Tables as a file: ?format=csv (the first table, or ?table=n) or Excel (all tables).
+export async function sendTables(db, projectId, url, label, baseName, tables, details = "") {
+  const format = url.searchParams.get("format") === "csv" ? "csv" : "xlsx";
+  if (format === "csv") {
+    const i = Math.max(0, Math.min(tables.length - 1, Number(url.searchParams.get("table")) || 0));
+    const body = toCsv(tables[i]);
+    const fileName = `${baseName}${tables.length > 1 ? `-${slug(tables[i].name)}` : ""}.csv`;
+    await logExport(db, projectId, url, label, fileName, Buffer.byteLength(body), details);
+    return download(body, fileName, "text/csv; charset=utf-8");
+  }
+  const body = await workbook(tables);
+  await logExport(db, projectId, url, label, `${baseName}.xlsx`, body.length, details);
+  return download(body, `${baseName}.xlsx`, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+}
+
 // ---------- NVivo ----------
 
 function qdcCodebook(sets, codes) {
@@ -519,62 +687,193 @@ function codeSetFile(set, codes) {
   };
 }
 
+// The data tables of a project (or of the conversations chosen by the filters).
+function dataTables(project, data, q) {
+  const tables = [conversationsTable(data), messagesTable(data), codesTable(data), passagesTable(data), ...questionnaireTables(data), codebookTable(data.sets, data.codes)];
+  return [aboutTable(project, data, tables, filterText(q)), ...tables];
+}
+
+function nvivoFiles(project, data) {
+  const byConv = {};
+  for (const m of data.messages) (byConv[m.conversation_id] ??= []).push(m);
+  const files = {};
+  const names = new Map();
+  const used = new Set();
+  data.convs.forEach((c, i) => {
+    let name = `${String(i + 1).padStart(3, "0")} ${String(c.title || "Conversation").replace(/[\\/:*?"<>|#%{}~&]/g, " ").replace(/\s+/g, " ").trim()}`.slice(0, 80).trim();
+    while (used.has(name.toLowerCase())) name = `${name}_`;
+    used.add(name.toLowerCase());
+    names.set(c.id, name);
+    files[`documents/${name}.txt`] = strToU8(`\uFEFF${nvivoDocument(c, byConv[c.id] ?? [])}`);
+  });
+  const conv = conversationsTable({ ...data, codes: [], annotations: [] });
+  const skip = new Set(["title", "created_at", "ended_at", "rating_comment"]);
+  const table = {
+    name: "Conversations",
+    columns: [{ key: "name", header: "Name", width: 30 }, ...conv.columns.filter((c) => !skip.has(c.key) && c.key !== "conversation_id"), { key: "conversation_id", header: "conversation_id", width: 38 }],
+    rows: conv.rows.map((r) => ({ ...r, name: names.get(r.conversation_id) })),
+  };
+  table.columns = table.columns.filter((c) => c.key === "name" || table.rows.some((r) => r[c.key] !== null && r[c.key] !== undefined && r[c.key] !== ""));
+  return { files, table, hasCodes: data.codes.length > 0 };
+}
+
+async function nvivoZipFiles(project, data, prefix) {
+  const { files, table, hasCodes } = nvivoFiles(project, data);
+  files["classification.xlsx"] = new Uint8Array(await workbook([table]));
+  files["classification.csv"] = strToU8(toCsv(table));
+  if (hasCodes) files["codebook.qdc"] = strToU8(qdcCodebook(data.sets, data.codes));
+  files["GUIDE.txt"] = strToU8(NVIVO_GUIDE(project.name, data.convs.length, hasCodes));
+  return Object.fromEntries(Object.entries(files).map(([k, v]) => [`${prefix}${k}`, v]));
+}
+
+// A conversation as a readable transcript.
+function transcriptText(c, msgs, q) {
+  const meta = c.meta ?? {};
+  const head = [
+    c.title || "Conversation",
+    [KIND_LABELS[kindOf(c)], meta.personaName && `Persona: ${meta.personaName}`, c.version_no && `Bot v${c.version_no}`, new Date(c.created_at).toISOString().slice(0, 16).replace("T", " ")].filter(Boolean).join(" · "),
+    meta.rating ? `Satisfaction: ${meta.rating.score}/5${meta.rating.comment ? ` “${meta.rating.comment}”` : ""}` : "",
+    "",
+  ].filter((x, i) => x || i === 3);
+  const lines = msgs.map((m, i) => `${String(i + 1).padStart(2, " ")}  ${m.role === "user" ? (meta.personaName ? meta.personaName.toUpperCase() : "USER") : "BOT"}: ${plain(m.text).replace(/\n/g, "\n      ")}`);
+  const rec = normaliseRecord(q);
+  const qLines = rec ? ["", `QUESTIONNAIRE: ${rec.title}`, ...(rec.questions ?? []).map((x) => `- ${x.text}: ${answerLabel(rec.answers?.[x.id]) ?? "–"}`)] : [];
+  return [...head, ...lines, ...qLines, ""].join("\r\n");
+}
+
+const FORMAT_LABEL = { xlsx: "Excel", csv: "CSV" };
+
 export function exportRoutes({ HttpError, loadProject }) {
+  const fmt = (url) => FORMAT_LABEL[url.searchParams.get("format") === "csv" ? "csv" : "xlsx"];
+
+  // All the data (or the conversations chosen by the filters), as Excel or one sheet as CSV.
   async function exportSpreadsheet({ db }, { id }, _body, url) {
     const project = await loadProject(db, id);
-    const q = url?.searchParams ?? new URLSearchParams();
-    const format = q.get("format") === "csv" ? "csv" : "xlsx";
+    const q = url.searchParams;
     const data = await loadExportData(db, id, q);
     const base = `${slug(project.name)}-${today()}`;
-    if (format === "csv") {
+    const filters = filterText(q);
+    if (q.get("format") === "csv") {
       const level = q.get("level") ?? "conversations";
       let table;
       if (LEVELS[level]) table = LEVELS[level](data);
+      else if (level === "passages") table = passagesTable(data);
       else if (level === "questionnaire") {
         const tables = questionnaireTables(data);
-        table = (q.get("questionnaireId") ? tables.find((t) => t.rows.length) : tables[0]) ?? { columns: [{ key: "x", header: "no questionnaire answers" }], rows: [] };
-      } else throw new HttpError(400, "Choose what to export: conversations, messages, codes, questionnaire or codebook.");
-      return download(toCsv(table), `${base}-${level}.csv`, "text/csv; charset=utf-8");
+        table = tables[0] ?? { columns: [{ key: "x", header: "no questionnaire answers" }], rows: [] };
+      } else throw new HttpError(400, "Choose what to export: conversations, messages, codes, passages, questionnaire or codebook.");
+      const body = toCsv(table);
+      const fileName = `${base}-${level}.csv`;
+      await logExport(db, id, url, `Data: ${table.name} (CSV)`, fileName, Buffer.byteLength(body), `${data.convs.length} conversations${filters ? `; ${filters}` : ""}`);
+      return download(body, fileName, "text/csv; charset=utf-8");
     }
-    const tables = [conversationsTable(data), messagesTable(data), codesTable(data), ...questionnaireTables(data), codebookTable(data.sets, data.codes)];
-    const all = [aboutTable(project, data, tables, filterText(q)), ...tables];
-    return download(await workbook(all), `${base}.xlsx`, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    const body = await workbook(dataTables(project, data, q));
+    await logExport(db, id, url, "Data: all sheets (Excel)", `${base}.xlsx`, body.length, `${data.convs.length} conversations${filters ? `; ${filters}` : ""}`);
+    return download(body, `${base}.xlsx`, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   }
 
   async function exportNvivo({ db }, { id }, _body, url) {
     const project = await loadProject(db, id);
-    const q = url?.searchParams ?? new URLSearchParams();
-    const data = await loadExportData(db, id, q);
+    const data = await loadExportData(db, id, url.searchParams);
     if (!data.convs.length) throw new HttpError(400, "There are no conversations to export with these filters.");
-    const byConv = {};
-    for (const m of data.messages) (byConv[m.conversation_id] ??= []).push(m);
-    const files = {};
-    const names = new Map();
-    const used = new Set();
-    data.convs.forEach((c, i) => {
-      let name = `${String(i + 1).padStart(3, "0")} ${String(c.title || "Conversation").replace(/[\\/:*?"<>|#%{}~&]/g, " ").replace(/\s+/g, " ").trim()}`.slice(0, 80).trim();
-      while (used.has(name.toLowerCase())) name = `${name}_`;
-      used.add(name.toLowerCase());
-      names.set(c.id, name);
-      files[`documents/${name}.txt`] = strToU8(`﻿${nvivoDocument(c, byConv[c.id] ?? [])}`);
-    });
-    // Classification sheet: the conversations table without codes, keyed by document name.
-    const conv = conversationsTable({ ...data, codes: [], annotations: [] });
-    const skip = new Set(["title", "created_at", "ended_at", "rating_comment"]);
-    const table = {
-      name: "Conversations",
-      columns: [{ key: "name", header: "Name", width: 30 }, ...conv.columns.filter((c) => !skip.has(c.key) && c.key !== "conversation_id"), { key: "conversation_id", header: "conversation_id", width: 38 }],
-      rows: conv.rows.map((r) => ({ ...r, name: names.get(r.conversation_id) })),
+    const zip = zipSync(await nvivoZipFiles(project, data, `${slug(project.name)}-nvivo/`), { level: 6 });
+    const fileName = `${slug(project.name)}-nvivo-${today()}.zip`;
+    const filters = filterText(url.searchParams);
+    await logExport(db, id, url, "NVivo package", fileName, zip.length, `${data.convs.length} conversations${filters ? `; ${filters}` : ""}`);
+    return download(zip, fileName, "application/zip");
+  }
+
+  // The project's setup: chatbot (versions, documents, passages), personas, framework,
+  // questionnaires, chat settings, runs. ?part= limits it; ?format=json gives one file.
+  async function exportSetup({ db }, { id }, _body, url) {
+    const project = await loadProject(db, id);
+    const d = await setupData(db, project);
+    const parts = { bot: ["bot"], personas: ["personas"], questionnaires: ["questionnaires"], chat: ["chat"] }[url.searchParams.get("part")] ?? ["project", "bot", "personas", "questionnaires", "chat"];
+    const names = { bot: "Chatbot", personas: "Personas and rapport framework", questionnaires: "Questionnaires", chat: "Real-user chat settings and runs" };
+    const label = parts.length === 1 ? names[parts[0]] : "Project setup";
+    const base = `${slug(project.name)}-${parts.length === 1 ? slug(names[parts[0]]) : "setup"}-${today()}`;
+    if (url.searchParams.get("format") === "json") {
+      const docTitle = Object.fromEntries(d.documents.map((x) => [x.id, x.title]));
+      const json = JSON.stringify({
+        format: "conversation-design-workbench/project-setup", version: 1, exportedAt: new Date().toISOString(),
+        project: { name: project.name, description: project.description },
+        ...(parts.includes("bot") ? {
+          botDraft: project.bot_draft, botVersions: d.versions.map((v) => ({ version: v.version_no, label: v.label, savedAt: v.created_at, settings: v.settings })),
+          documents: d.documents.map((x) => ({ title: x.title, source: x.source_type, ref: x.source_ref, passages: d.chunks.filter((c) => c.document_id === x.id).map((c) => c.text) })),
+        } : {}),
+        ...(parts.includes("personas") ? { personas: d.personas.map((p) => p.data), rapportFramework: d.framework } : {}),
+        ...(parts.includes("questionnaires") ? { questionnaires: d.questionnaires.map((q) => q.data) } : {}),
+        ...(parts.includes("chat") ? { realUserChat: (({ token: _t, ...rest }) => rest)(project.share ?? {}), runs: d.runs.map((r) => ({ label: r.label, kind: r.kind, startedAt: r.created_at, settings: r.settings })) } : {}),
+      }, (k, v) => (k === "document_id" ? docTitle[v] ?? v : v), 2);
+      await logExport(db, id, url, `${label} (JSON)`, `${base}.json`, Buffer.byteLength(json));
+      return download(json, `${base}.json`, "application/json; charset=utf-8");
+    }
+    return sendTables(db, id, url, `${label} (${fmt(url)})`, base, setupTables(d, parts));
+  }
+
+  // One conversation: a transcript (.txt), or Excel with its messages, codes, passages and answers.
+  async function exportConversation({ db }, { id }, _body, url) {
+    const [conv] = await db.query("SELECT project_id, title FROM conversations WHERE id = $1", [id]);
+    if (!conv) throw new HttpError(404, "That conversation does not exist.");
+    const project = await loadProject(db, conv.project_id);
+    const data = await loadExportData(db, conv.project_id, new URLSearchParams([["conversationId", id]]));
+    const c = data.convs[0];
+    const base = `${slug(c.title || "conversation")}-${today()}`;
+    if (url.searchParams.get("format") === "txt") {
+      const body = `\uFEFF${transcriptText(c, data.messages, c.meta?.questionnaire)}`;
+      await logExport(db, conv.project_id, url, `Conversation “${c.title}” (transcript)`, `${base}.txt`, Buffer.byteLength(body));
+      return download(body, `${base}.txt`, "text/plain; charset=utf-8");
+    }
+    const tables = [conversationsTable(data), messagesTable(data), codesTable(data), passagesTable(data), ...questionnaireTables(data)].filter((t) => t.name === "Conversations" || t.name === "Messages" || t.rows.length);
+    return sendTables(db, conv.project_id, url, `Conversation “${c.title}” (${fmt(url)})`, base, tables);
+  }
+
+  // A questionnaire: its questions, or its answers (one row per conversation).
+  async function exportQuestionnaire({ db }, { id }, _body, url) {
+    const [row] = await db.query("SELECT * FROM questionnaires WHERE id = $1", [id]);
+    if (!row) throw new HttpError(404, "That questionnaire does not exist.");
+    await loadProject(db, row.project_id);
+    const part = url.searchParams.get("part") === "answers" ? "answers" : "questions";
+    const base = `${slug(row.data.title)}-${part}-${today()}`;
+    if (part === "questions") return sendTables(db, row.project_id, url, `Questionnaire “${row.data.title}”: questions (${fmt(url)})`, base, [questionnaireQuestionsTable([row])]);
+    const data = await loadExportData(db, row.project_id, new URLSearchParams([["questionnaireId", id]]));
+    const tables = questionnaireTables({ ...data, questionnaires: [row] });
+    const table = tables[0] ?? { name: `Q – ${row.data.title}`, columns: [{ key: "x", header: "nobody has answered this questionnaire yet" }], rows: [] };
+    return sendTables(db, row.project_id, url, `Questionnaire “${row.data.title}”: answers (${fmt(url)})`, base, [table], `${table.rows.length} answered`);
+  }
+
+  // Everything in one zip: the data, the setup, the NVivo package and the code sets.
+  async function exportArchive({ db }, { id }, _body, url) {
+    const project = await loadProject(db, id);
+    const q = new URLSearchParams();
+    const data = await loadExportData(db, id, q);
+    const setup = await setupData(db, project);
+    const root = `${slug(project.name)}-archive-${today()}/`;
+    const files = {
+      [`${root}data.xlsx`]: new Uint8Array(await workbook(dataTables(project, data, q))),
+      [`${root}setup.xlsx`]: new Uint8Array(await workbook(setupTables(setup))),
+      ...(data.convs.length ? await nvivoZipFiles(project, data, `${root}nvivo/`) : {}),
     };
-    // Leave out attribute columns that are empty for every conversation.
-    table.columns = table.columns.filter((c) => c.key === "name" || table.rows.some((r) => r[c.key] !== null && r[c.key] !== undefined && r[c.key] !== ""));
-    files["classification.xlsx"] = new Uint8Array(await workbook([table]));
-    files["classification.csv"] = strToU8(toCsv(table));
-    const hasCodes = data.codes.length > 0;
-    if (hasCodes) files["codebook.qdc"] = strToU8(qdcCodebook(data.sets, data.codes));
-    files["GUIDE.txt"] = strToU8(NVIVO_GUIDE(project.name, data.convs.length, hasCodes));
-    const zip = zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [`${slug(project.name)}-nvivo/${k}`, v])), { level: 6 });
-    return download(zip, `${slug(project.name)}-nvivo-${today()}.zip`, "application/zip");
+    for (const set of data.sets) {
+      const codes = data.codes.filter((c) => c.setId === set.id);
+      const name = slug(set.name);
+      files[`${root}code-sets/${name}.json`] = strToU8(JSON.stringify(codeSetFile(set, codes), null, 2));
+      files[`${root}code-sets/${name}.qdc`] = strToU8(qdcCodebook([set], codes));
+    }
+    files[`${root}README.txt`] = strToU8([
+      `Conversation Design Workbench: complete archive of “${project.name}”`,
+      `Exported ${new Date().toISOString().slice(0, 16).replace("T", " ")} (UTC). ${data.convs.length} conversations.`,
+      "",
+      "data.xlsx    All conversations, messages, codes applied, passages given to the bot, questionnaire answers and the codebook (see its About sheet).",
+      "setup.xlsx   The project's setup: bot versions and their instructions, documents and knowledge base passages, personas, the rapport framework, questionnaires, real-user chat settings and runs.",
+      "nvivo/       The NVivo package: documents, classification sheet, REFI-QDA codebook and GUIDE.txt.",
+      "code-sets/   Each code set as a Workbench file (.json, to import into a project) and as a REFI-QDA codebook (.qdc).",
+      "",
+    ].join("\r\n"));
+    const zip = zipSync(files, { level: 6 });
+    const fileName = `${slug(project.name)}-archive-${today()}.zip`;
+    await logExport(db, id, url, "Complete archive (zip)", fileName, zip.length, `${data.convs.length} conversations, ${data.sets.length} code sets`);
+    return download(zip, fileName, "application/zip");
   }
 
   async function loadSetWithCodes(db, id) {
@@ -588,18 +887,21 @@ export function exportRoutes({ HttpError, loadProject }) {
   // codebook for NVivo, ATLAS.ti, MAXQDA) or "xlsx" (readable codebook).
   async function exportCodeSet({ db }, { id }, _body, url) {
     const { set, codes } = await loadSetWithCodes(db, id);
-    const format = url?.searchParams?.get("format") ?? "workbench";
+    const format = url.searchParams.get("format") ?? "workbench";
     const base = `${slug(set.name)}-codebook`;
-    if (format === "qdc") return download(qdcCodebook([set], codes), `${base}.qdc`, "application/xml; charset=utf-8");
-    if (format === "xlsx") return download(await workbook([codebookTable([set], codes)]), `${base}.xlsx`, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    return download(JSON.stringify(codeSetFile(set, codes), null, 2), `${base}.json`, "application/json; charset=utf-8");
+    if (format === "xlsx") return sendTables(db, set.project_id, url, `Code set “${set.name}” (spreadsheet)`, base, [codebookTable([set], codes)]);
+    const [body, fileName, type, label] = format === "qdc"
+      ? [qdcCodebook([set], codes), `${base}.qdc`, "application/xml; charset=utf-8", "REFI-QDA codebook"]
+      : [JSON.stringify(codeSetFile(set, codes), null, 2), `${base}.json`, "application/json; charset=utf-8", "Workbench file"];
+    await logExport(db, set.project_id, url, `Code set “${set.name}” (${label})`, fileName, Buffer.byteLength(body));
+    return download(body, fileName, type);
   }
 
   // Imports a code set file exported from the Workbench (body: the file's contents).
   async function importCodeSet({ db }, { id }, body) {
     await loadProject(db, id);
     const file = body.file ?? body;
-    if (file?.format !== CODE_SET_FORMAT || !Array.isArray(file.codes)) throw new HttpError(400, "This is not a code set file from the Conversation Design Workbench (Export → Code sets → Workbench file).");
+    if (file?.format !== CODE_SET_FORMAT || !Array.isArray(file.codes)) throw new HttpError(400, "This is not a code set file from the Conversation Design Workbench (Exports → Code sets → Workbench file).");
     if (!UNIT_TYPES[file.appliesTo]) throw new HttpError(400, "The file does not say what the codes apply to.");
     const keys = new Set();
     const codes = file.codes.slice(0, 200).map((c) => {
@@ -607,7 +909,6 @@ export function exportRoutes({ HttpError, loadProject }) {
       keys.add(code.key);
       return code;
     }).filter((c) => c.name);
-    // Conditions must point at codes in the same file.
     for (const c of codes) if (c.condition && !keys.has(c.condition.codeKey)) delete c.condition;
     const setId = randomUUID();
     const [{ pos }] = await db.query("SELECT COALESCE(max(position), 0) + 1 AS pos FROM code_sets WHERE project_id = $1", [id]);
@@ -621,9 +922,27 @@ export function exportRoutes({ HttpError, loadProject }) {
     return { setId, name: file.name, codes: codes.length };
   }
 
+  async function exportHistory({ db }, { id }) {
+    await loadProject(db, id);
+    const rows = await db.query("SELECT * FROM export_log WHERE project_id = $1 ORDER BY created_at DESC LIMIT 200", [id]);
+    return { exports: rows.map((r) => ({ id: r.id, label: r.label, path: r.path, fileName: r.file_name, bytes: r.bytes, details: r.details, createdAt: r.created_at })) };
+  }
+
+  async function clearHistory({ db }, { id }) {
+    await loadProject(db, id);
+    await db.query("DELETE FROM export_log WHERE project_id = $1", [id]);
+    return { ok: true };
+  }
+
   return [
     ["GET", "/api/projects/:id/export", exportSpreadsheet],
     ["GET", "/api/projects/:id/export/nvivo", exportNvivo],
+    ["GET", "/api/projects/:id/export/setup", exportSetup],
+    ["GET", "/api/projects/:id/export/archive", exportArchive],
+    ["GET", "/api/projects/:id/exports", exportHistory],
+    ["DELETE", "/api/projects/:id/exports", clearHistory],
+    ["GET", "/api/conversations/:id/export", exportConversation],
+    ["GET", "/api/questionnaires/:id/export", exportQuestionnaire],
     ["GET", "/api/code-sets/:id/export", exportCodeSet],
     ["POST", "/api/projects/:id/code-sets/import", importCodeSet],
   ];

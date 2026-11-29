@@ -1,4 +1,5 @@
 import { INSTRUMENTS, sanitiseQuestionnaire, scoringPlan, normaliseRecord } from "./questionnaires.js";
+import { sendTables, slug, today } from "./exports.js";
 
 // Stage 4: results. Standard measures calculated from the conversations' records (no
 // coding needed), grouping of conversations for comparisons, and search.
@@ -410,7 +411,39 @@ export function resultsRoutes({ HttpError, loadProject, ensureQuestionnaires }) 
     };
   }
 
+  // The Measures table as shown (same choices), with the definitions on a second sheet.
+  async function measuresExport(ctx, params, body, url) {
+    const project = await loadProject(ctx.db, params.id);
+    const data = await measures(ctx, params, body, url);
+    const groups = data.groups;
+    const chosenQ = data.questionnaires.find((q) => q.id === data.questionnaireId);
+    const sections = [["From the records", data.measures], ["Judged (coded)", data.judged], [chosenQ ? `Questionnaire: ${chosenQ.title}` : "Questionnaire", data.questionnaire]];
+    const columns = [
+      { key: "section", header: "section", width: 22 }, { key: "measure", header: "measure", width: 44 }, { key: "unit", header: "shown as", width: 10 },
+      ...groups.flatMap((g) => [
+        { key: `v_${g.key}`, header: `${g.label}: value`, width: 12 }, { key: `md_${g.key}`, header: `${g.label}: median`, width: 10 },
+        { key: `c_${g.key}`, header: `${g.label}: count`, width: 10 }, { key: `n_${g.key}`, header: `${g.label}: n`, width: 8 },
+      ]),
+    ];
+    const rows = sections.flatMap(([section, list]) => list.map((m) => ({
+      section, measure: m.name, unit: m.format === "percent" ? "%" : m.format === "count" ? "count" : "mean",
+      ...Object.fromEntries(groups.flatMap((g) => {
+        const v = m.values[g.key] ?? {};
+        const value = v.value === null || v.value === undefined ? null : m.format === "percent" ? Math.round(v.value * 1000) / 10 : v.value;
+        return [[`v_${g.key}`, value], [`md_${g.key}`, v.median ?? null], [`c_${g.key}`, v.count ?? null], [`n_${g.key}`, v.n ?? null]];
+      })),
+    })));
+    const defs = {
+      name: "Definitions",
+      columns: [{ key: "section", header: "section", width: 22 }, { key: "measure", header: "measure", width: 44 }, { key: "definition", header: "how it is calculated", width: 90 }, { key: "source", header: "source", width: 40 }],
+      rows: sections.flatMap(([section, list]) => list.map((m) => ({ section, measure: m.name, definition: m.definition, source: m.source }))),
+    };
+    const choices = [data.by ? `compared by ${GROUPINGS[data.by].toLowerCase()}` : "", url.searchParams.get("kind") ? `type: ${KIND_LABELS[url.searchParams.get("kind")]}` : "", `judged: ${data.judgedBy === "ai" ? "the AI's coding" : "your coding"}`, chosenQ ? `questionnaire: ${chosenQ.title}` : ""].filter(Boolean).join("; ");
+    return sendTables(ctx.db, params.id, url, `Results: Measures (${url.searchParams.get("format") === "csv" ? "CSV" : "Excel"})`, `${slug(project.name)}-measures-${today()}`, [{ name: "Measures", columns, rows }, defs], choices);
+  }
+
   return [
     ["GET", "/api/projects/:id/results/measures", measures],
+    ["GET", "/api/projects/:id/results/measures/export", measuresExport],
   ];
 }

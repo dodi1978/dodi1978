@@ -1,10 +1,10 @@
 // Stage 3 pages: the codebook, coding by hand, AI coding and agreement.
 
-import { state, h, api, toast, fail, plural, fill, busy, confirmDialog, messageView } from "./ui.js";
+import { state, h, api, toast, fail, plural, fill, busy, confirmDialog, messageView, exportMenu } from "./ui.js";
 
 const PARTS = [["codebook", "Codebook"], ["hand", "Code by hand"], ["ai", "AI coding"]];
 // Agreement is shown under Results, with the other results of coding.
-export const RESULTS_PARTS = [["measures", "Measures"], ["codes", "Coded results"], ["agreement", "Agreement"], ["find", "Find & read"], ["export", "Export"]];
+export const RESULTS_PARTS = [["measures", "Measures"], ["codes", "Coded results"], ["agreement", "Agreement"], ["find", "Find & read"]];
 const UNIT_SHORT = { user: "user messages", bot: "bot replies", pair: "bot replies (with the user message)", conversation: "whole conversations" };
 const TYPE_FILTER = [["", "All types"], ["real", "Real users"], ["simulated", "Simulated"], ["single_question", "Test questions"], ["live", "Test chats"], ["written", "Written"], ["imported", "Imported"]];
 
@@ -308,6 +308,11 @@ async function codebookPage(body, projectId, sets, setId) {
       h("a", { class: "button", href: `#/p/${projectId}/results/agreement/${s.id}` }, "Agreement"),
       h("span", { class: "spacer" }),
       h("button", { class: "link-button", onclick: () => saveToLibrary(s, reload) }, s.inLibrary ? "Update in library" : "Save to library"),
+      exportMenu([
+        ["Workbench file (.json)", `/api/code-sets/${s.id}/export?format=workbench`, "To import into another project"],
+        ["REFI-QDA codebook (.qdc)", `/api/code-sets/${s.id}/export?format=qdc`, "For NVivo, ATLAS.ti, MAXQDA"],
+        ["Spreadsheet (.xlsx)", `/api/code-sets/${s.id}/export?format=xlsx`, "A readable codebook"],
+      ]),
       h("button", { class: "link-button", onclick: async () => { try { await api("POST", `/api/code-sets/${s.id}/duplicate`); reload(); } catch (err) { fail(err); } } }, "Duplicate"),
       h("button", { class: "link-button danger", onclick: async () => {
         if (!(await confirmDialog(`Delete “${s.name}” with its codes and all coding done with it (yours and the AI's)? This cannot be undone.`))) return;
@@ -1071,6 +1076,11 @@ async function agreementPage(body, projectId, sets, set) {
   });
 
   fill(body, subtabs(projectId, "agreement", set.id, set),
+    h("div", { class: "row export-bar" }, h("span", { class: "spacer" }), exportMenu([
+      ["Agreement and disagreements (Excel)", `/api/code-sets/${set.id}/agreement/export?level=${set.appliesTo}`],
+      ["Agreement (CSV)", `/api/code-sets/${set.id}/agreement/export?level=${set.appliesTo}&format=csv`],
+      ["Disagreements (CSV)", `/api/code-sets/${set.id}/agreement/export?level=${set.appliesTo}&format=csv&table=1`],
+    ])),
     h("div", { class: "card" },
       setPicker(sets, set.id, (id) => go(projectId, "agreement", id)),
       h("p", {}, h("strong", {}, plural(data.unitsCodedByBoth, "unit")), " coded by both you and the AI."),

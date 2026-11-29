@@ -158,4 +158,19 @@ function messageView(m) {
       passages.length ? passages.map(passageView) : h("p", { class: "small muted" }, "No passages matched this message.")) : null);
 }
 
-export { h, ApiError, api, toast, fail, when, money, plural, setCrumbs, fill, render, busy, confirmDialog, showDialog, passageView, messageView };
+// An "Export" menu: a small drop-down of download links (each export is also recorded in
+// the export history). items: [[label, href, hint?], …]; null items are left out.
+function exportMenu(items, label = "Export") {
+  const list = items.filter(Boolean);
+  const menu = h("details", { class: "export-menu" },
+    h("summary", { class: "button" }, `${label} ▾`),
+    h("div", { class: "export-menu-list", role: "menu" },
+      list.map(([text, href, hint]) => h("a", { href, download: "", role: "menuitem", onclick: () => {
+        menu.open = false;
+        toast("Preparing the download…");
+      } }, text, hint ? h("span", { class: "small muted" }, hint) : null))));
+  document.addEventListener("click", (e) => { if (!menu.contains(e.target)) menu.open = false; });
+  return menu;
+}
+
+export { h, ApiError, api, toast, fail, when, money, plural, setCrumbs, fill, render, busy, confirmDialog, showDialog, passageView, messageView, exportMenu };

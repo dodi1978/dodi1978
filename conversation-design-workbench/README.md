@@ -39,17 +39,24 @@ A web app for conversation designers and researchers: build a RAG chatbot over y
 | Create interactions | **Personas** (with its own sections: **Generate manually** – the persona form, with the rapport framework, editable from there; **Add starter set**; **Generate from brief**; **Import a spreadsheet**; **Created personas**), then the tools for creating interactions: **Simulate conversations**, **Test questions**, **Write a conversation**, **Import transcripts**; and the runs |
 | Interactions | Every interaction, simulated or real, labelled by type (real users set apart from those created in the workbench), with counts per type, filters and a page per conversation |
 | Coding | **Codebook** (code sets and their codes; library), **Code by hand**, **AI coding** |
-| Results | **Measures** (standard measures from the records), **Coded results** (counts and percentages per code and category, you and the AI side by side, or compared across groups), **Agreement** (you vs the AI), **Find & read** (search and filter by code), **Export** (Excel, CSV, NVivo package, code set files) |
+| Results | **Measures** (standard measures from the records), **Coded results** (counts and percentages per code and category, you and the AI side by side, or compared across groups), **Agreement** (you vs the AI), **Find & read** (search and filter by code) |
+| Exports | Every export in one place (data, setup, results, questionnaires, code sets, NVivo, complete archive) and the export history |
 
 ## Exports (Stage 6)
 
-- **Results → Export**, with filters (type, persona, bot version, run, questionnaire answered):
-  - **Excel workbook**: *About* (what each sheet and column means), *Conversations* (one row each: type, persona, bot version, run, planned scenario, how it ended, message counts, satisfaction, perceived rapport, questionnaire scores, and your and the AI's codes for whole conversations as columns), *Messages* (one row each: speaker, text, no-answer replies, response time, planned events, and your and the AI's codes for that message as columns), *Codes* (one row per code applied: value with its superior categories, stored value, coder, your note or the AI's reason, highlighted passages, code version, unit), one sheet per *questionnaire* (one row per conversation, one column per question, with scores), and *Codebook*. Numbers stay numbers, for SPSS, R, Stata or Excel.
-  - **CSV** of any one of these sheets (UTF-8 with a byte-order mark, so Excel shows accents correctly).
-  - **NVivo package** (zip): one text document per conversation (each turn a paragraph starting with “User:” or “Chatbot:”, for autocoding by speaker), a classification sheet (.xlsx and .csv; “Name” matches the document names), the code sets as a **REFI-QDA codebook** (codebook.qdc, for NVivo, ATLAS.ti and MAXQDA, with superior and subordinate categories as nested codes), and a step-by-step guide. Coding done in the Workbench is not transferred to NVivo; it is in the Excel workbook.
-  - **Code sets**: each as a Workbench file (.json) to share or reuse, a REFI-QDA codebook (.qdc) or a readable spreadsheet (.xlsx).
-- **Coding → Codebook → Import a code set file** adds a Workbench code set file (e.g. from a colleague) to the project, without coding.
-- Netlify sends at most about 6 MB per response; for very large projects, export in parts with the filters.
+Everything in a project can be exported. Every export is recorded in the **export history**.
+
+- **Exports tab** (top menu), with everything in one place:
+  - **Complete archive** (zip): data.xlsx, setup.xlsx, the NVivo package and every code set (.json and .qdc), with a README.
+  - **Data**, with filters (type, persona, bot version, run, questionnaire answered): an **Excel workbook** with *About* (what each sheet and column means), *Conversations* (one row each, with conversation-level codes, yours and the AI's, as columns), *Messages* (one row each, with that message's codes as columns), *Codes* (one row per code applied: value with superior categories, stored value, coder, your note or the AI's reason, highlights, version), *Passages* (the passages the bot was given for each reply), one sheet per *questionnaire* (answers and scores), and *Codebook*; or **CSV** of any one sheet; or the **NVivo package** (a text document per conversation with “User:”/“Chatbot:” paragraphs for autocoding by speaker, a classification sheet, the code sets as a REFI-QDA codebook for NVivo, ATLAS.ti and MAXQDA, and GUIDE.txt).
+  - **Project setup** (Excel or JSON; personas also CSV): bot versions with their instructions and settings, documents and knowledge base passages, personas and the rapport framework, questionnaires, real-user chat settings and each run's settings.
+  - **Results**: Measures (with definitions), Coded results and Agreement (with the disagreements) per code set.
+  - **Questionnaires**: the questions, and the answers, per questionnaire.
+  - **Code sets**: a Workbench file (.json, importable under Coding → Codebook → Import a code set file), a REFI-QDA codebook (.qdc) or a readable spreadsheet.
+  - **Export history**: date, what, the filters or choices used, file name and size, with “Download again” (the same export with the current data) and “Clear history”.
+- **Export buttons on each tab** for what that tab shows: Chatbot design (the chatbot), Chat → Real user chat (real-user conversations, NVivo package, chat settings and runs), Personas, Questionnaires (questions, answers), Interactions (with the current filters: workbook, CSV per level, NVivo package), each conversation (transcript .txt, or Excel with its messages, codes, passages and answers), Codebook (each code set), and each Results page as shown (Measures, Coded results, Agreement, Find & read).
+- **Not included**, on purpose: the passphrase, the secret address of the chat link, API keys and the search embeddings. Coding cannot be carried into NVivo, ATLAS.ti or MAXQDA (they cannot import it); it is in the Excel workbook. Whole projects cannot be imported back (code sets can).
+- Netlify sends at most about 6 MB per response; for very large projects, export the data in parts with the filters.
 
 ## Questionnaires (Stage 5)
 
@@ -139,11 +146,11 @@ TEST_DATABASE_URL=postgres://… node --test --test-concurrency=1 test/*.test.js
 | `src/framework.js` | The rapport framework (GAAFFE default) and persona rapport profiles |
 | `src/codebooks.js`, `src/coding.js`, `src/agreement.js` | The code library, coding (units, by hand, by AI) and agreement statistics |
 | `src/results.js` | Standard measures from the records, grouping for comparisons (find and coded results by group are in `src/coding.js`) |
-| `src/exports.js` | Excel and CSV exports, the NVivo package (documents, classification sheet, REFI-QDA codebook, guide), code set files and import |
+| `src/exports.js` | Excel and CSV exports (data, setup, single conversations, questionnaires), the NVivo package, the complete archive, code set files and import, and the export history (Results exports are in `src/results.js` and `src/coding.js`) |
 | `src/questionnaires.js` | Saved questionnaires: the item bank (BUS-11, SUS, UMUX-LITE), own questions, scoring from the items included, and simulated users answering in character |
 | `src/importer.js` | Reading CSV, Excel and pasted transcripts, and persona spreadsheets |
 | `src/ai.js`, `src/embeddings.js` | Claude and Voyage AI clients |
 | `src/db.js` | Database connection and tables |
 | `netlify/functions/api.mjs` | Netlify wrapper around `src/app.js` |
 | `server.js` | Plain Node wrapper (local, Render) |
-| `public/` | The pages (plain HTML, CSS and JavaScript; no build step): `app.js` (stage 1 pages), `interactions.js` (personas and interactions), `coding.js` (coding), `results.js` (results), `questionnaire.js` (the Questionnaires tab), `chat.js` (the participant chat), `ui.js` (shared parts), `markdown.js` |
+| `public/` | The pages (plain HTML, CSS and JavaScript; no build step): `app.js` (stage 1 pages), `interactions.js` (personas and interactions), `coding.js` (coding), `results.js` (results), `questionnaire.js` (the Questionnaires tab), `exports.js` (the Exports tab), `chat.js` (the participant chat), `ui.js` (shared parts), `markdown.js` |
