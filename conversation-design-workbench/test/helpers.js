@@ -41,6 +41,11 @@ export function defaultJson(req) {
       return [key, { value, explanation: `Because of ${key}.`, ...(p.properties.applies ? { applies: true } : {}) }];
     }));
   }
+  // A simulated user's questionnaire: agree (4, or the top of a shorter scale) with everything.
+  if (/fill in a short questionnaire/.test(prompt)) {
+    const answer = (p) => (p.type === "boolean" ? true : p.type === "string" ? (p.enum ? p.enum[0] : "It was fine.") : Math.min(4, p.maximum ?? 4));
+    return Object.fromEntries(Object.entries(props).map(([k, p]) => [k, p.type === "array" ? Array.from({ length: p.minItems }, () => answer(p.items)) : Object.fromEntries(Object.entries(p.properties).map(([id, q]) => [id, answer(q)]))]));
+  }
   if (props.action) {
     const turn = Number(/message number (\d+)/.exec(prompt)?.[1] ?? 1);
     const mayEnd = /you may end/.test(prompt);

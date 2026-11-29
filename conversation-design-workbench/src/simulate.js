@@ -145,7 +145,7 @@ function ratingSchema(framework) {
   return schema;
 }
 
-const OUTCOME_TEXT = {
+export const OUTCOME_TEXT = {
   goal_met: "You ended the conversation because you got what you needed (or had nothing more to ask).",
   gave_up: "You gave up and left the conversation without finishing.",
   asked_for_human: "You asked to speak to a human.",

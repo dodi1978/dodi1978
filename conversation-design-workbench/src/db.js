@@ -186,6 +186,8 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS annotations_conversation_idx ON annotations(conversation_id)`,
   // Passages you highlighted as evidence for a code: [{ messageId, text }].
   `ALTER TABLE annotations ADD COLUMN IF NOT EXISTS highlights JSONB NOT NULL DEFAULT '[]'::jsonb`,
+  // Stage 5: the questionnaire shown after the chat (NULL until set up).
+  `ALTER TABLE projects ADD COLUMN IF NOT EXISTS questionnaire JSONB`,
   // Your own code sets saved to the library, for use in any project. A copy: it stays
   // when the project it came from is deleted.
   `CREATE TABLE IF NOT EXISTS library_sets (

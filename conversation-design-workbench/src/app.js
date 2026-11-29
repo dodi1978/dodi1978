@@ -9,11 +9,12 @@ import { claudeCost, voyageCost, MODELS, EFFORTS, modelInfo } from "./pricing.js
 import { DEFAULT_BOT, sanitiseSettings, retrieve, buildSystemPrompt, buildMessages, groundingRules } from "./rag.js";
 import { logUsage, projectUsage } from "./usage.js";
 import { STARTER_PERSONAS, sanitisePersona } from "./personas.js";
-import { planConversation, assignScenarios, mayEndFrom, personaTurn, rateConversation, generateQuestions, generatePersonas } from "./simulate.js";
+import { planConversation, assignScenarios, mayEndFrom, personaTurn, rateConversation, generateQuestions, generatePersonas, OUTCOME_TEXT } from "./simulate.js";
 import { parseImport, personasFromRows, readTableFile } from "./importer.js";
 import { GAAFFE, frameworkOf, sanitiseFramework } from "./framework.js";
 import { codingRoutes } from "./coding.js";
 import { resultsRoutes } from "./results.js";
+import { INSTRUMENTS, OWN_TYPES, DEFAULT_QUESTIONNAIRE, sanitiseQuestionnaire, questionnaireForm, recordAnswers, answerInCharacter } from "./questionnaires.js";
 
 const COOKIE = "cdw_session";
 const EMBED_BATCH = 48;
@@ -100,6 +101,8 @@ function routes() {
     ["PUT", "/api/projects/:id/share", saveShare],
     ["POST", "/api/projects/:id/share/new-link", newShareLink],
     ["GET", "/api/projects/:id/framework", getFramework],
+    ["GET", "/api/projects/:id/questionnaire", getQuestionnaire],
+    ["PUT", "/api/projects/:id/questionnaire", putQuestionnaire],
     ["PUT", "/api/projects/:id/framework", saveFramework],
     ["POST", "/api/projects/:id/personas/import", importPersonas],
     ["GET", "/api/projects/:id/runs", listRuns],
@@ -268,7 +271,7 @@ async function deleteProject({ db }, { id }) {
 async function duplicateProject({ db }, { id }) {
   const source = await loadProject(db, id);
   const newId = randomUUID();
-  await db.query("INSERT INTO projects (id, name, description, bot_draft, framework) VALUES ($1, $2, $3, $4, $5)", [newId, `${source.name} (copy)`, source.description, JSON.stringify(source.bot_draft), source.framework ? JSON.stringify(source.framework) : null]);
+  await db.query("INSERT INTO projects (id, name, description, bot_draft, framework, questionnaire) VALUES ($1, $2, $3, $4, $5, $6)", [newId, `${source.name} (copy)`, source.description, JSON.stringify(source.bot_draft), source.framework ? JSON.stringify(source.framework) : null, source.questionnaire ? JSON.stringify(source.questionnaire) : null]);
   const docs = await db.query("SELECT * FROM documents WHERE project_id = $1", [id]);
   for (const doc of docs) {
     const docId = randomUUID();
@@ -764,7 +767,9 @@ async function createRun({ db }, { id }, body) {
     const scenarios = { askHuman: clampInt(s.askHuman, 0, count, 0), giveUp: clampInt(s.giveUp, 0, count, 0), misread: clampInt(s.misread, 0, count, 0) };
     if (scenarios.askHuman + scenarios.giveUp + scenarios.misread > count) throw new HttpError(400, `The scenarios add up to more than the ${count} conversations in this run.`);
     if ((scenarios.giveUp || scenarios.misread) && maxTurns < 2) throw new HttpError(400, "Giving up and misreading a reply need conversations of at least 2 user messages. Raise the maximum.");
-    const settings = { botVersionId: version.id, versionNo: version.version_no, personaIds, count, minTurns, maxTurns, simulatorModel, scenarios };
+    const askQuestionnaire = Boolean(body.questionnaire);
+    if (askQuestionnaire && !hasQuestions(questionnaireOf(project))) throw new HttpError(400, "Set up the questionnaire first (Chat → Questionnaire), or untick it.");
+    const settings = { botVersionId: version.id, versionNo: version.version_no, personaIds, count, minTurns, maxTurns, simulatorModel, scenarios, questionnaire: askQuestionnaire };
     const assigned = assignScenarios(count, scenarios);
     const label = String(body.label || `Run ${n}: ${count} simulated conversation${count === 1 ? "" : "s"}, v${version.version_no}`).slice(0, 200);
     await db.query("INSERT INTO runs (id, project_id, kind, label, settings) VALUES ($1, $2, $3, $4, $5)", [runId, id, kind, label, JSON.stringify(settings)]);
@@ -772,7 +777,7 @@ async function createRun({ db }, { id }, body) {
       const persona = personas[i % personas.length];
       const meta = {
         kind: "simulated", status: "pending", persona: persona.data, personaName: persona.data.name, framework,
-        plan: planConversation(assigned[i], { minTurns, maxTurns }), simulatorModel,
+        plan: planConversation(assigned[i], { minTurns, maxTurns }), simulatorModel, ...(askQuestionnaire ? { askQuestionnaire: true } : {}),
       };
       conversations.push({ personaId: persona.id, title: `${persona.data.name} #${Math.floor(i / personas.length) + 1}`, meta });
     }
@@ -842,6 +847,17 @@ async function finishSimulated(ctx, conv, meta, outcome) {
     escalated: outcome === "asked_for_human", abandoned: outcome === "gave_up",
   };
   delete done.finishReason;
+  // Questionnaire, answered in character, when the run asked for it.
+  if (meta.askQuestionnaire && messages.length) {
+    const [project] = await ctx.db.query("SELECT questionnaire FROM projects WHERE id = $1", [conv.project_id]);
+    const q = questionnaireOf(project ?? {});
+    if (hasQuestions(q)) {
+      const result = await answerInCharacter(ctx.claude, { model: meta.simulatorModel, persona: meta.persona, framework: meta.framework, goal: meta.goal || "", transcript: messages.map((m) => `${m.role === "user" ? "YOU" : "CHATBOT"}: ${m.text}`).join("\n\n"), outcomeText: OUTCOME_TEXT[outcome] ?? OUTCOME_TEXT.other, questionnaire: q });
+      await logClaude(ctx.db, conv.project_id, result, "simulated user");
+      if (result.record) done.questionnaire = result.record;
+    }
+  }
+  delete done.askQuestionnaire;
   await saveMeta(ctx.db, conv.id, done);
   return done;
 }
@@ -1120,11 +1136,13 @@ async function publicRoute(ctx, request, url) {
     return {
       title: share.title, welcome: share.welcome, requireConsent: share.requireConsent, consentText: share.consentText,
       askRating: share.askRating, offerHuman: share.offerHuman, humanMessage: share.humanMessage, maxMessages: share.maxMessages,
+      questionnaire: participantQuestionnaire(project),
     };
   }
   if (request.method === "POST" && parts[3] === "start" && parts.length === 4) return publicStart(ctx, project, share, body);
   if (request.method === "POST" && parts[3] === "chat" && parts[5] === "messages" && parts.length === 6) return publicMessage(ctx, project, share, parts[4], body);
   if (request.method === "POST" && parts[3] === "chat" && parts[5] === "end" && parts.length === 6) return publicEnd(ctx, project, parts[4], body);
+  if (request.method === "POST" && parts[3] === "chat" && parts[5] === "questionnaire" && parts.length === 6) return publicQuestionnaire(ctx, project, parts[4], body);
   throw new HttpError(404, "Not found.");
 }
 
@@ -1173,6 +1191,42 @@ async function publicMessage(ctx, project, share, convId, body) {
 }
 
 // reason: "finished" (End chat) or "human" (Talk to a person). A rating can follow in a second call.
+// ---------- questionnaires (stage 5) ----------
+
+function questionnaireOf(project) {
+  return sanitiseQuestionnaire(project.questionnaire ?? {}, DEFAULT_QUESTIONNAIRE);
+}
+
+const hasQuestions = (q) => q.instruments.length > 0 || q.own.length > 0;
+
+function participantQuestionnaire(project) {
+  const q = questionnaireOf(project);
+  return q.realUsers && hasQuestions(q) ? questionnaireForm(q) : null;
+}
+
+async function getQuestionnaire({ db }, { id }) {
+  const project = await loadProject(db, id);
+  return { questionnaire: questionnaireOf(project), instruments: INSTRUMENTS, ownTypes: OWN_TYPES, isSet: Boolean(project.questionnaire) };
+}
+
+async function putQuestionnaire({ db }, { id }, body) {
+  const project = await loadProject(db, id);
+  const q = sanitiseQuestionnaire(body.questionnaire ?? {}, questionnaireOf(project));
+  await db.query("UPDATE projects SET questionnaire = $2, updated_at = now() WHERE id = $1", [id, JSON.stringify(q)]);
+  return getQuestionnaire({ db }, { id });
+}
+
+// A participant's answers, after the chat has ended. Sent once; a second send replaces it.
+async function publicQuestionnaire({ db }, project, convId, body) {
+  const conv = await loadParticipantConversation(db, project, convId, body.key);
+  const q = questionnaireOf(project);
+  if (!q.realUsers || !hasQuestions(q)) throw new HttpError(400, "There is no questionnaire for this chat.");
+  const record = recordAnswers(q, body.answers ?? {}, "participant");
+  if (!record) throw new HttpError(400, "Please answer at least one question, or skip the questionnaire.");
+  await saveMeta(db, convId, { ...conv.meta, questionnaire: record });
+  return { ok: true };
+}
+
 async function publicEnd({ db }, project, convId, body) {
   const conv = await loadParticipantConversation(db, project, convId, body.key);
   const meta = { ...conv.meta };

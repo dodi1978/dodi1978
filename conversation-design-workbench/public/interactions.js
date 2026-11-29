@@ -548,6 +548,16 @@ function simulatePanel(ctx) {
   [count, ...Object.values(scen)].forEach((el) => el.addEventListener("input", updateMix));
   updateMix();
   const start = h("button", { class: "primary", type: "submit" }, "Run simulation");
+  const askQ = h("input", { type: "checkbox", id: "sim-q", style: "width:auto" });
+  const qNote = h("span", { class: "hint" }, " (checking whether a questionnaire is set up…)");
+  api("GET", `/api/projects/${projectId}/questionnaire`).then(({ questionnaire: q, instruments }) => {
+    const names = [...q.instruments.map((k) => instruments[k].name.split(" (")[0]), ...(q.own.length ? [`${q.own.length} own question${q.own.length === 1 ? "" : "s"}`] : [])];
+    if (names.length) qNote.textContent = ` (${names.join(", ")}; one more AI call per conversation)`;
+    else {
+      askQ.disabled = true;
+      fill(qNote, " – set up the questions first under ", h("a", { href: `#/p/${projectId}/chat/questionnaire` }, "Chat → Questionnaire"), ".");
+    }
+  }).catch(() => { qNote.textContent = ""; });
   return h("form", { onsubmit: async (e) => {
     e.preventDefault();
     const personaIds = boxes.filter((b) => b.checked).map((b) => b.value);
@@ -557,6 +567,7 @@ function simulatePanel(ctx) {
         kind: "simulated", botVersionId: version.value, personaIds, count: Number(count.value),
         minTurns: Number(minTurns.value), maxTurns: Number(maxTurns.value), simulatorModel: model.value, label: label.value,
         scenarios: { askHuman: Number(scen.askHuman.value), giveUp: Number(scen.giveUp.value), misread: Number(scen.misread.value) },
+        questionnaire: askQ.checked,
       });
       done();
       await runWithProgress(area, conversationIds, refresh);
@@ -583,6 +594,7 @@ function simulatePanel(ctx) {
         h("div", {}, h("label", { for: "sc-giveup" }, "User gives up partway"), scen.giveUp, h("div", { class: "hint" }, "Leaves without a word.")),
         h("div", {}, h("label", { for: "sc-misread" }, "User misreads a reply"), scen.misread),
         h("div", {}, h("label", {}, "Normal conversations"), h("div", { class: "mix-normal" }, normal), mixNote))),
+    h("label", { class: "check", for: "sim-q" }, askQ, " Simulated users fill in the questionnaire at the end, in character", qNote),
     h("p", { class: "hint" }, "Each user message takes two AI calls (the user, then your bot), plus one for the satisfaction rating at the end. Watch the cost on the Overview page; you can stop a run at any time and continue it later."),
     start);
 }
@@ -906,6 +918,31 @@ export async function interactionsTab(body, projectId, _overview, extra = []) {
   fill(body, listCard);
 }
 
+// ---------- questionnaire answers ----------
+
+const Q_NAMES = { bus11: "BUS-11", sus: "SUS", umux_lite: "UMUX-LITE" };
+const BUS_FACTORS = { accessibility: "accessibility", functions: "quality of functions", conversation: "conversation and information", privacy: "privacy and security", time: "time response" };
+
+function questionnaireView(q) {
+  if (!q) return null;
+  const scoreLine = Object.entries(q.scores ?? {}).map(([k, s]) => `${Q_NAMES[k] ?? k} ${s.score}`).join(" · ");
+  const tables = Object.entries(q.answers ?? {}).filter(([k]) => k !== "own").map(([k, answers]) => {
+    const items = q.asked?.[k] ?? [];
+    const s = q.scores?.[k];
+    return h("div", { class: "q-answers" },
+      h("h4", {}, Q_NAMES[k] ?? k, s ? h("span", { class: "muted" }, ` – score ${s.score} of 100${s.factors ? `; factors (1–5): ${Object.entries(s.factors).map(([f, v]) => `${BUS_FACTORS[f] ?? f} ${v}`).join(", ")}` : ""}`) : h("span", { class: "muted" }, " – not every item answered, so no score")),
+      h("div", { class: "table-wrap" }, h("table", { class: "small" }, h("tbody", {}, answers.map((a, i) => h("tr", {}, h("td", {}, items[i] ?? `Item ${i + 1}`), h("td", { class: "num-cell" }, a === null ? "–" : String(a))))))));
+  });
+  const own = q.answers?.own ? h("div", { class: "q-answers" }, h("h4", {}, "Your own questions"),
+    h("dl", { class: "q-own" }, (q.own ?? []).flatMap((o) => [h("dt", {}, o.text), h("dd", {}, (() => {
+      const v = q.answers.own[o.id];
+      return v === true ? "Yes" : v === false ? "No" : String(v);
+    })())]))) : null;
+  return h("details", { class: "questionnaire-answers" },
+    h("summary", {}, `Questionnaire (${q.by === "simulated" ? "answered by the simulated user, in character" : "answered by the participant"})${scoreLine ? `: ${scoreLine}` : ""}`),
+    tables, own);
+}
+
 // ---------- table read ----------
 
 // A clean script of a conversation, to read aloud with one person as the user and one
@@ -1040,6 +1077,7 @@ async function conversationDetail(body, projectId, conversationId) {
           })))),
         h("p", { class: "hint" }, `Framework: ${meta.framework.name}. These are the simulated user's own perceptions, not an evaluation.`))
     : null;
+  const questionnaire = questionnaireView(meta.questionnaire);
   if (meta.plan) fact("Scenario (planned)", scenarioText(meta.plan));
   fact("Note", meta.note);
   if (meta.kind === "real") {
@@ -1078,6 +1116,7 @@ async function conversationDetail(body, projectId, conversationId) {
       h("div", { class: "facts" }, facts),
       codesFor(c.id, "Codes for the whole conversation"),
       perception,
+      questionnaire,
       meta.persona ? h("details", {}, h("summary", {}, "Persona as used in this conversation"),
         h("div", { class: "rules" }, [meta.persona.description, meta.persona.communicationStyle && `Writes: ${meta.persona.communicationStyle}`, meta.persona.languageBackground && `Language: ${meta.persona.languageBackground}`, legacyBehaviourLine(meta.persona.behaviour),
           ...dims.filter((d) => meta.persona.rapport?.[d.key]).map((d) => `${d.name}: ${meta.persona.rapport[d.key].importance || "importance not stated"}${meta.persona.rapport[d.key].note ? ` – ${meta.persona.rapport[d.key].note}` : ""}`)].filter(Boolean).join("\n"))) : null),

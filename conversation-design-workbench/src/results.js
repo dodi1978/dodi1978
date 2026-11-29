@@ -1,3 +1,5 @@
+import { INSTRUMENTS, sanitiseQuestionnaire } from "./questionnaires.js";
+
 // Stage 4: results. Standard measures calculated from the conversations' records (no
 // coding needed), grouping of conversations for comparisons, and search.
 //
@@ -266,6 +268,44 @@ async function judgedValues(db, projectId, coder) {
   return out;
 }
 
+// Questionnaire measures: scores of complete instruments, and the researcher's own questions
+// (means for scales, % yes, % per option). Built from the project's current questionnaire,
+// plus any instrument answered earlier.
+function questionnaireMeasures(questionnaire, convs) {
+  const answered = convs.filter((c) => c.meta?.questionnaire);
+  const used = new Set([...questionnaire.instruments, ...answered.flatMap((c) => Object.keys(c.meta.questionnaire.scores ?? {}))]);
+  const out = [];
+  const scored = (key, pick) => (cs) => {
+    const xs = cs.map((c) => pick(c.meta?.questionnaire?.scores?.[key])).filter((x) => typeof x === "number");
+    return { value: mean(xs), median: median(xs), n: xs.length };
+  };
+  for (const key of Object.keys(INSTRUMENTS).filter((k) => used.has(k))) {
+    const def = INSTRUMENTS[key];
+    out.push({ key: `q_${key}`, name: `${def.name}: score (0–100)`, format: "number", definition: `Mean score of complete questionnaires (median in brackets). ${def.scoring}`, source: def.source, calc: scored(key, (s) => s?.score) });
+    if (key === "bus11") {
+      for (const f of def.factors) {
+        out.push({ key: `q_bus11_${f.key}`, name: `BUS-11: ${f.name} (1–5)`, format: "number", definition: `Mean of the factor's item${f.items.length > 1 ? "s" : ""} (items ${f.items.map((i) => i + 1).join(", ")}), 1–5.`, source: def.source, calc: scored(key, (s) => s?.factors?.[f.key]) });
+      }
+    }
+  }
+  for (const q of questionnaire.own) {
+    const vals = (cs) => cs.map((c) => c.meta?.questionnaire?.answers?.own?.[q.id]).filter((v) => v !== undefined && v !== null);
+    if (q.type === "text") {
+      out.push({ key: `q_own_${q.id}`, name: `${q.text} (answered)`, format: "percent", definition: "Free-text answers given, out of the questionnaires returned. Read them on each conversation's page.", calc: (cs) => { const r = cs.filter((c) => c.meta?.questionnaire); return share(r.filter((c) => c.meta.questionnaire.answers?.own?.[q.id]).length, r.length); } });
+    } else if (q.type === "yes_no") {
+      out.push({ key: `q_own_${q.id}`, name: `${q.text} (yes)`, format: "percent", definition: "Answers Yes, out of those who answered.", calc: (cs) => { const v = vals(cs); return share(v.filter((x) => x === true).length, v.length); } });
+    } else if (q.type === "choice") {
+      for (const [i, o] of q.options.entries()) {
+        out.push({ key: `q_own_${q.id}_${i}`, name: `${q.text} – ${o}`, format: "percent", definition: "Chose this option, out of those who answered.", calc: (cs) => { const v = vals(cs); return share(v.filter((x) => x === o).length, v.length); } });
+      }
+    } else {
+      const range = q.type === "likert7" ? "1–7" : q.type === "scale10" ? "0–10" : "1–5";
+      out.push({ key: `q_own_${q.id}`, name: `${q.text} (${range})`, format: "number", definition: "Mean answer (median in brackets), out of those who answered.", calc: (cs) => { const v = vals(cs).map(Number); return { value: mean(v), median: median(v), n: v.length }; } });
+    }
+  }
+  return out;
+}
+
 // The project's conversations with what grouping needs, optionally of one kind.
 export async function loadConversations(db, projectId, kind = "") {
   const params = [projectId];
@@ -316,6 +356,9 @@ export function resultsRoutes({ HttpError, loadProject }) {
     const judgedBy = ["human", "ai", "best"].includes(q.get("judged")) ? q.get("judged") : "best";
     const convById = Object.fromEntries(convs.map((c) => [c.id, c]));
     const judged = (await judgedValues(db, id, judgedBy)).filter((v) => convById[v.conversationId]);
+    const project = await loadProject(db, id);
+    const qMeasures = questionnaireMeasures(sanitiseQuestionnaire(project.questionnaire ?? {}), convs);
+    const convsIn = (groupKey) => (groupKey === "all" ? convs : convs.filter((c) => groupOf(c, by).key === groupKey));
     const judgedIn = (groupKey, code) => judged.filter((v) => v.code === code && (groupKey === "all" || groupOf(convById[v.conversationId], by).key === groupKey)).map((v) => v.value);
     const round = (v) => (v === null || v === undefined ? null : Math.round(v * 1000) / 1000);
     const calc = (m, fs) => {
@@ -326,6 +369,7 @@ export function resultsRoutes({ HttpError, loadProject }) {
       by,
       judgedBy,
       judgedCoded: judged.length,
+      questionnairesReturned: convs.filter((c) => c.meta?.questionnaire).length,
       groupings: GROUPINGS,
       kinds: KIND_LABELS,
       groups: [{ key: "all", label: by ? "All" : "All interactions", n: all.length }, ...ordered.map(({ facts: _f, ...g }) => g)],
@@ -336,6 +380,10 @@ export function resultsRoutes({ HttpError, loadProject }) {
       judged: JUDGED.map((m) => ({
         key: m.key, code: m.code, name: m.name, format: m.format, unit: m.unit, definition: m.definition, source: m.source,
         values: Object.fromEntries(["all", ...ordered.map((g) => g.key)].map((k) => [k, calc({ calc: (vals) => m.calc(vals) }, judgedIn(k, m.code))])),
+      })),
+      questionnaire: qMeasures.map((m) => ({
+        key: m.key, name: m.name, format: m.format, definition: m.definition, source: m.source ?? "",
+        values: Object.fromEntries(["all", ...ordered.map((g) => g.key)].map((k) => [k, calc(m, convsIn(k))])),
       })),
     };
   }

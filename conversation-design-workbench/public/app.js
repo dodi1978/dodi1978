@@ -3,6 +3,7 @@
 import { state, h, api, toast, fail, when, money, plural, setCrumbs, fill, render, busy, confirmDialog, showDialog, passageView, messageView } from "./ui.js";
 import { interactionsTab, createTab } from "./interactions.js";
 import { resultsTab } from "./results.js";
+import { questionnaireTab } from "./questionnaire.js";
 import { codingTab } from "./coding.js";
 
 const app = document.getElementById("app");
@@ -502,7 +503,7 @@ async function botTab(body, projectId) {
 // ---------- test chat ----------
 
 // "Chat": two sub-tabs, chatting with real users through a link, and testing the bot yourself.
-const CHAT_PARTS = [["real", "Real user chat"], ["test", "Test chat"]];
+const CHAT_PARTS = [["real", "Real user chat"], ["test", "Test chat"], ["questionnaire", "Questionnaire"]];
 
 async function chatTab(body, projectId, overview, extra = []) {
   const [part, ...rest] = extra;
@@ -518,6 +519,7 @@ async function chatTab(body, projectId, overview, extra = []) {
       CHAT_PARTS.map(([key, label]) => h("a", { href: `#/p/${projectId}/chat/${key}`, class: key === current ? "active" : "", "aria-current": key === current ? "page" : null }, label))),
     inner);
   if (current === "test") await testChatTab(inner, projectId, rest);
+  else if (current === "questionnaire") await questionnaireTab(inner, projectId);
   else await realChatTab(inner, projectId);
 }
 
