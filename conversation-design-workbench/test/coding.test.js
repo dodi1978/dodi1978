@@ -367,3 +367,49 @@ test("your own code sets can be saved to the library and added to other projects
   assert.equal((await call("DELETE", `/api/code-library/${mine.libraryId}`)).status, 200);
   assert.equal((await call("GET", `/api/projects/${other.id}/code-library`)).data.presets.filter((p) => p.mine).length, 0);
 });
+
+test("passages can be highlighted as evidence for a code, and are kept, shown and given to the AI", async (t) => {
+  const claude = fakeClaude();
+  const { call, projectId } = await setup(t, { claude });
+  const set = (await call("POST", `/api/projects/${projectId}/code-library`, { preset: "ccsarp_requests" })).data.set;
+  const units = (await call("GET", `/api/code-sets/${set.id}/units`)).data.units;
+  const polite = units.find((u) => /possibly/.test(u.text));
+  const other = units.find((u) => u.unitId !== polite.unitId);
+  const saved = await call("PUT", `/api/code-sets/${set.id}/units/${polite.unitId}`, {
+    values: { request_type: "request_for_information", head_act: "7_query_preparatory" },
+    highlights: { head_act: [{ messageId: polite.unitId, text: "could you possibly tell me" }, { messageId: other.unitId, text: "not in this conversation" }] },
+    isExample: true,
+  });
+  assert.deepEqual(saved.data.human.head_act.highlights, [{ messageId: polite.unitId, text: "could you possibly tell me" }], "only quotes from the unit's own conversation are kept");
+
+  // Coding another code later keeps the highlight.
+  const later = await call("PUT", `/api/code-sets/${set.id}/units/${polite.unitId}`, { codeKeys: ["perspective"], values: { request_type: "request_for_information", perspective: "hearer_oriented" } });
+  assert.equal(later.data.human.head_act.highlights.length, 1);
+
+  // The AI sees highlighted passages in your examples.
+  await call("POST", `/api/code-sets/${set.id}/units/${other.unitId}/ai`);
+  assert.match(claude.calls.at(-1).system, /head_act: 7_query_preparatory \(evidence: "could you possibly tell me"\)/);
+
+  const found = await call("GET", `/api/projects/${projectId}/find?setId=${set.id}&code=head_act&value=7_query_preparatory`);
+  assert.equal(found.data.hits[0].codes.find((c) => c.codeKey === "head_act").highlights[0].text, "could you possibly tell me");
+  const conv = await call("GET", `/api/conversations/${polite.conversationId}/codes`);
+  assert.ok(conv.data.annotations.some((a) => a.highlights?.length === 1));
+});
+
+test("the AI drafts instructions for a code from its definition", async (t) => {
+  const claude = fakeClaude(() => "- Code Warm when the reply greets or thanks the user.\n- Borderline: polite but formulaic replies are Neutral.");
+  const { call, projectId } = await setup(t, { claude });
+  const set = (await call("POST", `/api/projects/${projectId}/code-sets`, { name: "Tone", appliesTo: "bot", description: "Tone of replies" })).data.set;
+  assert.equal((await call("POST", `/api/code-sets/${set.id}/draft-instructions`, { name: "Tone", type: "category" })).status, 400, "a definition is needed first");
+  const draft = await call("POST", `/api/code-sets/${set.id}/draft-instructions`, {
+    name: "Tone", type: "category", definition: "How warm the reply sounds.",
+    options: [{ label: "Warm", definition: "Friendly, personal" }, { label: "Neutral" }, { label: "Cold" }],
+  });
+  assert.equal(draft.status, 200, JSON.stringify(draft.data));
+  assert.match(draft.data.instructions, /Borderline/);
+  const req = claude.calls.at(-1);
+  assert.match(req.messages[0].content, /UNIT OF CODING: Bot replies/);
+  assert.match(req.messages[0].content, /How warm the reply sounds\.[\s\S]*warm: Warm\. Friendly, personal/);
+  assert.match(req.system, /do not add new categories/);
+  assert.equal((await call("GET", `/api/code-sets/${set.id}`)).data.set.codes.length, 0, "drafting saves nothing");
+});

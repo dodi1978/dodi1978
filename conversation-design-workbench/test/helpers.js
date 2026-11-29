@@ -86,7 +86,7 @@ export function fakeClaude(reply = (req) => `You asked: ${req.messages.at(-1).co
 export async function makeDb() {
   if (process.env.TEST_DATABASE_URL) {
     const db = await migrate(connectPostgres(process.env.TEST_DATABASE_URL));
-    for (const table of ["usage_log", "messages", "conversations", "bot_versions", "chunks", "documents", "projects"]) await db.query(`DELETE FROM ${table}`);
+    for (const table of ["library_sets", "usage_log", "messages", "conversations", "bot_versions", "chunks", "documents", "projects"]) await db.query(`DELETE FROM ${table}`);
     return db;
   }
   return migrate(fromPglite(new PGlite()));

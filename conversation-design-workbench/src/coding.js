@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { UNIT_TYPES, CODE_TYPES, MEANING_FIELDS, sanitiseCode, cleanValue, conditionMet, presetList, presetCodes, hasHierarchy, topLevel } from "./codebooks.js";
 import { agreementFor, interpretKappa } from "./agreement.js";
 import { frameworkOf } from "./framework.js";
+import { GROUPINGS, groupOf, loadConversations, orderGroups } from "./results.js";
 import { modelInfo, claudeCost, DEFAULT_MODEL } from "./pricing.js";
 
 const NA = "__not_applicable__";
@@ -344,7 +345,7 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
     const byUnit = {};
     for (const a of rows) {
       const u = (byUnit[a.unit_id] ??= { human: {}, ai: {}, isExample: false, aiModel: null });
-      u[a.coder][a.code_key] = { value: a.value, explanation: a.explanation || "", version: a.code_version };
+      u[a.coder][a.code_key] = { value: a.value, explanation: a.explanation || "", version: a.code_version, ...(a.highlights?.length ? { highlights: a.highlights } : {}) };
       if (a.coder === "human" && a.is_example) u.isExample = true;
       if (a.coder === "ai") u.aiModel = a.model;
     }
@@ -399,9 +400,9 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
       const e = entries[code.key];
       if (!e || e.value === undefined || !meets(code, values, codes)) continue;
       await db.query(
-        `INSERT INTO annotations (id, project_id, set_id, code_id, unit_type, unit_id, conversation_id, coder, value, explanation, is_example, code_version, model)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-        [randomUUID(), set.project_id, set.id, code.id, set.applies_to, unitId, unit.conversation.id, coder, JSON.stringify(e.value), String(e.explanation ?? "").slice(0, 2000), coder === "human" && isExample, e.version ?? code.version, e.model ?? null],
+        `INSERT INTO annotations (id, project_id, set_id, code_id, unit_type, unit_id, conversation_id, coder, value, explanation, is_example, code_version, model, highlights)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        [randomUUID(), set.project_id, set.id, code.id, set.applies_to, unitId, unit.conversation.id, coder, JSON.stringify(e.value), String(e.explanation ?? "").slice(0, 2000), coder === "human" && isExample, e.version ?? code.version, e.model ?? null, JSON.stringify(cleanHighlights(e.highlights, unit))],
       );
     }
   }
@@ -414,11 +415,12 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
     const existing = groupAnnotations(await annotationsFor(db, id, [unitId]))[unitId];
     const raw = body.values && typeof body.values === "object" ? body.values : {};
     const notes = body.notes && typeof body.notes === "object" ? body.notes : {};
+    const highlights = body.highlights && typeof body.highlights === "object" ? body.highlights : {};
     const entries = {};
     for (const code of codes) {
       if (scope.has(code.key)) {
         const v = cleanValue(code, raw[code.key]);
-        if (v !== undefined) entries[code.key] = { value: v, explanation: notes[code.key] ?? existing?.human?.[code.key]?.explanation ?? "", version: code.version };
+        if (v !== undefined) entries[code.key] = { value: v, explanation: notes[code.key] ?? existing?.human?.[code.key]?.explanation ?? "", version: code.version, highlights: highlights[code.key] ?? existing?.human?.[code.key]?.highlights ?? [] };
       } else if (existing?.human?.[code.key]) {
         entries[code.key] = existing.human[code.key];
       }
@@ -554,7 +556,8 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
       const grouped = groupAnnotations(await annotationsFor(db, set.id, [r.unit_id]))[r.unit_id];
       const lines = codes.map((c) => {
         const a = grouped?.human?.[c.key];
-        return `${c.key}: ${a ? formatValue(c, a.value) : "not applicable"}${a?.explanation ? ` (note: ${a.explanation})` : ""}`;
+        const quotes = (a?.highlights ?? []).map((x) => `"${x.text}"`).join(", ");
+        return `${c.key}: ${a ? formatValue(c, a.value) : "not applicable"}${quotes ? ` (evidence: ${quotes})` : ""}${a?.explanation ? ` (note: ${a.explanation})` : ""}`;
       });
       out.push(`${unitText(set, unit, { forExample: true })}\n\nCODES\n${lines.join("\n")}`);
     }
@@ -739,6 +742,228 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
     return { unitsInScope: unitIds.length, coded, codes: out };
   }
 
+  // Coded results compared across groups of conversations (persona, bot version, type…).
+  // coder: "human" (your coding), "ai", or "best" (yours where you coded a unit, else the AI's).
+  // Percentages are of the units coded with that code in the group; a superior category
+  // counts the units coded with it or any of its subordinate categories.
+  async function byGroup({ db }, { id }, _body, url) {
+    const q = url?.searchParams ?? new URLSearchParams();
+    const { set, codes } = await loadLevel(db, id, levelParam(url));
+    const by = GROUPINGS[q.get("by") ?? ""] !== undefined ? q.get("by") ?? "" : "";
+    const coder = ["human", "ai", "best"].includes(q.get("coder")) ? q.get("coder") : "best";
+    const kind = q.get("kind") || "";
+    const { sql, params } = unitQuery(set, new URLSearchParams(kind ? [["kind", kind]] : []));
+    const units = await db.query(`SELECT ${set.applies_to === "conversation" ? "c.id" : "m.id"} AS unit_id, c.id AS conversation_id ${sql}`, params);
+    const grouped = units.length ? groupAnnotations(await annotationsFor(db, id, units.map((u) => u.unit_id))) : {};
+    const convs = Object.fromEntries((await loadConversations(db, set.project_id, kind)).map((c) => [c.id, c]));
+    const pick = (g) => {
+      if (!g) return null;
+      if (coder === "human") return Object.keys(g.human).length ? g.human : null;
+      if (coder === "ai") return Object.keys(g.ai).length ? g.ai : null;
+      return Object.keys(g.human).length ? g.human : Object.keys(g.ai).length ? g.ai : null;
+    };
+    const groups = new Map([["all", { key: "all", label: by ? "All" : "All units", n: 0, coded: 0, units: [] }]]);
+    for (const u of units) {
+      const coding = pick(grouped[u.unit_id]);
+      const targets = [groups.get("all")];
+      if (by && convs[u.conversation_id]) {
+        const g = groupOf(convs[u.conversation_id], by);
+        if (!groups.has(g.key)) groups.set(g.key, { ...g, n: 0, coded: 0, units: [] });
+        targets.push(groups.get(g.key));
+      }
+      for (const g of targets) {
+        g.n++;
+        if (coding) {
+          g.coded++;
+          g.units.push(coding);
+        }
+      }
+    }
+    const list = [groups.get("all"), ...orderGroups([...groups.values()].filter((g) => g.key !== "all"))];
+    const out = codes.filter((c) => c.type !== "comment").map((code) => {
+      const cells = {};
+      const coded = {};
+      const means = {};
+      for (const g of list) {
+        const hits = {};
+        const nums = [];
+        let n = 0;
+        for (const coding of g.units) {
+          const a = coding[code.key];
+          if (!a) continue;
+          n++;
+          if (code.type === "scale" || code.type === "number") nums.push(Number(a.value));
+          const values = code.type === "multi" ? a.value : [a.value];
+          const hit = new Set();
+          for (const v of values) {
+            hit.add(String(v));
+            if (code.options) for (const anc of ancestorsOf(code.options, String(v))) hit.add(anc);
+          }
+          for (const k of hit) hits[k] = (hits[k] ?? 0) + 1;
+        }
+        coded[g.key] = n;
+        if (nums.length) means[g.key] = Math.round((nums.reduce((x, y) => x + y, 0) / nums.length) * 100) / 100;
+        cells[g.key] = hits;
+      }
+      let rows = [];
+      if (code.type === "category" || code.type === "multi") rows = code.options.map((o) => ({ value: o.value, label: o.label, parent: o.parent ?? null, superior: code.options.some((x) => x.parent === o.value) }));
+      else if (code.type === "yes_no") rows = [{ value: "true", label: "Yes" }, { value: "false", label: "No" }];
+      else if (code.type === "scale") rows = Array.from({ length: code.scale.max - code.scale.min + 1 }, (_, i) => ({ value: String(code.scale.min + i), label: String(code.scale.min + i) }));
+      return {
+        key: code.key, name: code.name, type: code.type, coded, ...(Object.keys(means).length ? { means } : {}),
+        rows: rows.map((r) => ({
+          ...r,
+          cells: Object.fromEntries(list.map((g) => {
+            const count = cells[g.key][r.value] ?? 0;
+            return [g.key, { count, share: coded[g.key] ? Math.round((count / coded[g.key]) * 1000) / 1000 : null }];
+          })),
+        })),
+      };
+    });
+    return { by, coder, level: set.applies_to, groups: list.map(({ units: _u, ...g }) => g), codes: out };
+  }
+
+  // Find & read: messages matching a text search, and/or units coded with a category
+  // (or a subordinate of it). Each hit comes with its context and the codes applied to it.
+  async function find({ db }, { id }, _body, url) {
+    await loadProject(db, id);
+    const q = url?.searchParams ?? new URLSearchParams();
+    const text = String(q.get("q") ?? "").trim().slice(0, 200);
+    const kind = q.get("kind") || "";
+    const coder = ["human", "ai", "either"].includes(q.get("coder")) ? q.get("coder") : "either";
+    const limit = 200;
+    let code = null;
+    let set = null;
+    if (q.get("setId") && q.get("code")) {
+      set = await loadSet(db, q.get("setId"));
+      if (set.project_id !== id) throw new HttpError(404, "That code set does not exist.");
+      code = (await codesOf(db, set.id)).find((c) => c.key === q.get("code"));
+      if (!code) throw new HttpError(404, "That code does not exist.");
+    }
+    if (!text && !code) return { hits: [], total: 0, sets: [] };
+    const kindSql = "COALESCE(c.meta->>'kind', CASE c.source WHEN 'hand-written' THEN 'live' ELSE c.source END)";
+    let hits;
+    if (code) {
+      const unitType = code.unit ?? set.applies_to;
+      const want = q.get("value") ?? "";
+      const rows = await db.query(
+        `SELECT a.unit_id, a.coder, a.value FROM annotations a JOIN conversations c ON c.id = a.conversation_id
+          WHERE a.set_id = $1 AND a.code_id = $2 ${kind ? `AND ${kindSql} = $3` : ""}`,
+        kind ? [set.id, code.id, kind] : [set.id, code.id],
+      );
+      const matches = (v) => {
+        if (want === "") return true;
+        const values = Array.isArray(v) ? v.map(String) : [String(v)];
+        return values.some((x) => x === want || (code.options && ancestorsOf(code.options, x).includes(want)));
+      };
+      const unitIds = [...new Set(rows.filter((r) => (coder === "either" || r.coder === coder) && matches(r.value)).map((r) => r.unit_id))];
+      let found = unitIds.length
+        ? await db.query(
+            unitType === "conversation"
+              ? "SELECT c.id AS unit_id, c.id AS conversation_id, NULL::int AS idx, NULL AS role, c.title AS text FROM conversations c WHERE c.id = ANY($1)"
+              : "SELECT m.id AS unit_id, m.conversation_id, m.idx, m.role, m.text FROM messages m WHERE m.id = ANY($1)",
+            [unitIds],
+          )
+        : [];
+      if (text) {
+        const needle = text.toLowerCase();
+        if (unitType === "conversation") {
+          const withText = new Set((await db.query("SELECT DISTINCT conversation_id FROM messages WHERE conversation_id = ANY($1) AND position($2 in lower(text)) > 0", [found.map((f) => f.conversation_id), needle])).map((r) => r.conversation_id));
+          found = found.filter((f) => withText.has(f.conversation_id));
+        } else {
+          found = found.filter((f) => f.text.toLowerCase().includes(needle));
+        }
+      }
+      hits = found.map((f) => ({ ...f, unit_type: unitType }));
+    } else {
+      hits = (await db.query(
+        `SELECT m.id AS unit_id, m.conversation_id, m.idx, m.role, m.text FROM messages m JOIN conversations c ON c.id = m.conversation_id
+          WHERE c.project_id = $1 AND position($2 in lower(m.text)) > 0 ${kind ? `AND ${kindSql} = $3` : ""}
+          ORDER BY c.created_at DESC, m.idx LIMIT ${limit + 1}`,
+        kind ? [id, text.toLowerCase(), kind] : [id, text.toLowerCase()],
+      )).map((f) => ({ ...f, unit_type: f.role === "user" ? "user" : "bot" }));
+    }
+    const total = hits.length;
+    hits = hits.slice(0, limit);
+    // Context: the conversation, and the message before (e.g. the user message a reply answers).
+    const convIds = [...new Set(hits.map((h) => h.conversation_id))];
+    const convs = convIds.length
+      ? Object.fromEntries((await db.query("SELECT c.id, c.title, c.source, c.meta, c.created_at, v.version_no FROM conversations c LEFT JOIN bot_versions v ON v.id = c.bot_version_id WHERE c.id = ANY($1)", [convIds])).map((c) => [c.id, c]))
+      : {};
+    const prev = {};
+    const msgIds = hits.filter((h) => h.idx !== null && h.idx > 0);
+    if (msgIds.length) {
+      const rows = await db.query("SELECT conversation_id, idx, role, text FROM messages WHERE conversation_id = ANY($1)", [[...new Set(msgIds.map((h) => h.conversation_id))]]);
+      const byKey = Object.fromEntries(rows.map((r) => [`${r.conversation_id}:${r.idx}`, r]));
+      for (const h of msgIds) prev[h.unit_id] = byKey[`${h.conversation_id}:${h.idx - 1}`] ?? null;
+    }
+    // Every code applied to each hit, from any set, with reasons and notes.
+    const unitIds = hits.map((h) => h.unit_id);
+    const anns = unitIds.length
+      ? await db.query("SELECT a.unit_id, a.set_id, a.coder, a.value, a.explanation, a.highlights, k.data->>'key' AS code_key FROM annotations a JOIN codes k ON k.id = a.code_id WHERE a.project_id = $1 AND a.unit_id = ANY($2)", [id, unitIds])
+      : [];
+    const setIds = [...new Set(anns.map((a) => a.set_id))];
+    const sets = [];
+    for (const sid of setIds) {
+      const s = await loadSet(db, sid);
+      sets.push({ id: s.id, name: s.name, appliesTo: s.applies_to, codes: await codesOf(db, sid) });
+    }
+    return {
+      total,
+      limited: total > limit,
+      sets,
+      hits: hits.map((h) => {
+        const c = convs[h.conversation_id] ?? {};
+        return {
+          unitId: h.unit_id, unitType: h.unit_type, conversationId: h.conversation_id, idx: h.idx, role: h.role, text: h.text,
+          previous: prev[h.unit_id] ? { role: prev[h.unit_id].role, text: prev[h.unit_id].text } : null,
+          conversation: { title: c.title, kind: c.meta?.kind || (c.source === "hand-written" ? "live" : c.source), personaName: c.meta?.personaName ?? null, versionNo: c.version_no ?? null, createdAt: c.created_at },
+          codes: anns.filter((a) => a.unit_id === h.unit_id).map((a) => ({ setId: a.set_id, codeKey: a.code_key, coder: a.coder, value: a.value, note: a.explanation, highlights: a.highlights ?? [] })),
+        };
+      }),
+    };
+  }
+
+  // Highlights must quote a message of the unit's conversation; at most 20 per code.
+  function cleanHighlights(list, unit) {
+    if (!Array.isArray(list)) return [];
+    const ids = new Set(unit.messages.map((m) => m.id));
+    return list
+      .filter((x) => x && ids.has(x.messageId) && typeof x.text === "string" && x.text.trim())
+      .slice(0, 20)
+      .map((x) => ({ messageId: x.messageId, text: x.text.trim().slice(0, 1000) }));
+  }
+
+  // Drafts instructions for the AI coder from what you wrote about a code (not yet saved
+  // is fine). You can edit the draft before saving the code.
+  async function draftInstructions(ctx, { id }, body) {
+    const { db, claude } = ctx;
+    const set = await loadSet(db, id);
+    const existing = await codesOf(db, id);
+    const code = sanitiseCode({ ...body, name: body.name || "Untitled code" }, { keys: new Set() });
+    if (!code.definition && !(code.options ?? []).some((o) => o.definition)) throw new HttpError(400, "Write a definition first: the draft is based on it.");
+    const unit = UNIT_TYPES[code.unit ?? set.applies_to];
+    const system = [
+      "You help a researcher write coding instructions for an AI that codes chatbot conversations, as in qualitative content analysis.",
+      "Write the instructions the AI coder should follow for ONE code: decision rules for when each category applies and when it does not, how to handle borderline and ambiguous cases, what not to confuse it with, and (for grouped categories) to choose the most specific category that fits.",
+      "Base them only on the researcher's definitions; do not add new categories or change their meaning. Where a definition leaves a decision open, state a sensible rule and keep it short.",
+      "Plain text, British English, no headings, no preamble: at most about 150 words, as short sentences or a few lines starting with a dash.",
+    ].join("\n");
+    const user = [
+      `CODE SET: ${set.name}${set.description ? `\n${set.description}` : ""}`,
+      `UNIT OF CODING: ${unit}`,
+      "",
+      describeCode({ ...code, instructions: "" }, existing),
+      code.instructions ? `\nCURRENT INSTRUCTIONS (improve these)\n${code.instructions}` : "",
+    ].join("\n");
+    const model = set.data?.ai?.model ?? DEFAULT_MODEL;
+    const result = await claude.complete({ model, effort: "low", system, messages: [{ role: "user", content: user }], maxTokens: 1200 });
+    await logClaude(db, set.project_id, result, "Draft coding instructions");
+    const text = String(result.text ?? "").trim();
+    if (result.refused || !text) throw new HttpError(502, "The AI could not draft instructions. Try again, or write them yourself.");
+    return { instructions: text.slice(0, 4000) };
+  }
+
   function ancestorsOf(options, value) {
     const out = [];
     let o = options.find((x) => x.value === value);
@@ -754,7 +979,7 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
     const [conv] = await db.query("SELECT project_id FROM conversations WHERE id = $1", [id]);
     if (!conv) throw new HttpError(404, "That conversation does not exist.");
     const rows = await db.query(
-      `SELECT a.unit_id, a.unit_type, a.coder, a.value, a.explanation, a.set_id, c.id AS code_id
+      `SELECT a.unit_id, a.unit_type, a.coder, a.value, a.explanation, a.highlights, a.set_id, c.id AS code_id
          FROM annotations a JOIN codes c ON c.id = a.code_id WHERE a.conversation_id = $1`,
       [id],
     );
@@ -766,12 +991,15 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
     }
     return {
       sets,
-      annotations: rows.map((r) => ({ unitId: r.unit_id, unitType: r.unit_type, coder: r.coder, value: r.value, note: r.explanation, setId: r.set_id, codeId: r.code_id })),
+      annotations: rows.map((r) => ({ unitId: r.unit_id, unitType: r.unit_type, coder: r.coder, value: r.value, note: r.explanation, highlights: r.highlights ?? [], setId: r.set_id, codeId: r.code_id })),
     };
   }
 
   return [
     ["GET", "/api/code-sets/:id/frequencies", frequencies],
+    ["GET", "/api/code-sets/:id/by-group", byGroup],
+    ["GET", "/api/projects/:id/find", find],
+    ["POST", "/api/code-sets/:id/draft-instructions", draftInstructions],
     ["GET", "/api/conversations/:id/codes", conversationCodes],
     ["GET", "/api/projects/:id/code-sets", listSets],
     ["POST", "/api/projects/:id/code-sets", createSet],
