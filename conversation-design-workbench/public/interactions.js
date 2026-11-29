@@ -875,7 +875,10 @@ export async function interactionsTab(body, projectId, _overview, extra = []) {
     h("td", {}, scenarioBadge(c.meta?.plan)),
     h("td", {}, statusBadge(c.meta)),
     h("td", { class: "small" }, c.meta?.rating ? `${c.meta.rating.score}/5` : ""),
-    h("td", { class: "small" }, when(c.createdAt))));
+    h("td", { class: "small" }, when(c.createdAt)),
+    h("td", { class: "small" }, c.messageCount
+      ? h("a", { href: `#/p/${projectId}/interactions/${c.id}/script`, onclick: (e) => e.stopPropagation(), title: "The conversation as a script, to read aloud or print", style: "white-space:nowrap" }, "Table read")
+      : null)));
   // Counts per type, which double as a quick filter.
   const counts = Object.fromEntries(TYPES.map(([k]) => [k, everything.filter((c) => kindOf(c) === k).length]));
   const created = everything.length - counts.real;
@@ -896,7 +899,7 @@ export async function interactionsTab(body, projectId, _overview, extra = []) {
     filters,
     conversations.length
       ? h("div", { class: "table-wrap" }, h("table", {},
-          h("thead", {}, h("tr", {}, h("th", {}, "Title"), h("th", {}, "Type"), h("th", {}, "Persona"), h("th", {}, "Bot"), h("th", {}, "Messages"), h("th", {}, "Scenario"), h("th", {}, "Outcome"), h("th", {}, "Rating"), h("th", {}, "Created"))),
+          h("thead", {}, h("tr", {}, h("th", {}, "Title"), h("th", {}, "Type"), h("th", {}, "Persona"), h("th", {}, "Bot"), h("th", {}, "Messages"), h("th", {}, "Scenario"), h("th", {}, "Outcome"), h("th", {}, "Rating"), h("th", {}, "Created"), h("th", {}, h("span", { class: "visually-hidden" }, "Table read")))),
           h("tbody", {}, rows)))
       : h("p", { class: "empty" }, query.toString() ? "No interactions match these filters." : "No interactions yet. Create some under Create interactions, chat in Test chat, or share the chat link with real users."));
 
