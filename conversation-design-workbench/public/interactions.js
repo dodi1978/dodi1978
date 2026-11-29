@@ -930,13 +930,14 @@ function questionnaireView(q) {
     const items = q.asked?.[k] ?? [];
     const s = q.scores?.[k];
     return h("div", { class: "q-answers" },
-      h("h4", {}, Q_NAMES[k] ?? k, s ? h("span", { class: "muted" }, ` – score ${s.score} of 100${s.factors ? `; factors (1–5): ${Object.entries(s.factors).map(([f, v]) => `${BUS_FACTORS[f] ?? f} ${v}`).join(", ")}` : ""}`) : h("span", { class: "muted" }, " – not every item answered, so no score")),
-      h("div", { class: "table-wrap" }, h("table", { class: "small" }, h("tbody", {}, answers.map((a, i) => h("tr", {}, h("td", {}, items[i] ?? `Item ${i + 1}`), h("td", { class: "num-cell" }, a === null ? "–" : String(a))))))));
+      h("h4", {}, Q_NAMES[k] ?? k, s ? h("span", { class: "muted" }, ` – score ${s.score} of 100${s.factors ? `; factors (1–5): ${Object.entries(s.factors).map(([f, v]) => `${BUS_FACTORS[f] ?? f} ${v}`).join(", ")}` : ""}`) : h("span", { class: "muted" }, (q.removed?.[k] ?? []).length && k !== "bus11" ? " – items were left out, so no standard score" : " – not every item answered, so no score")),
+      s?.adapted ? h("p", { class: "small muted" }, `Adapted: scored on the ${s.items} items asked.`) : null,
+      h("div", { class: "table-wrap" }, h("table", { class: "small" }, h("tbody", {}, answers.map((a, i) => ((q.removed?.[k] ?? []).includes(i) ? null : h("tr", {}, h("td", {}, items[i] ?? `Item ${i + 1}`), h("td", { class: "num-cell" }, a === null ? "–" : String(a)))))))));
   });
   const own = q.answers?.own ? h("div", { class: "q-answers" }, h("h4", {}, "Your own questions"),
     h("dl", { class: "q-own" }, (q.own ?? []).flatMap((o) => [h("dt", {}, o.text), h("dd", {}, (() => {
       const v = q.answers.own[o.id];
-      return v === true ? "Yes" : v === false ? "No" : String(v);
+      return v === true ? "Yes" : v === false ? "No" : Array.isArray(v) ? v.join("; ") : o.type === "rating" ? `${v} (${o.min}–${o.max})` : String(v);
     })())]))) : null;
   return h("details", { class: "questionnaire-answers" },
     h("summary", {}, `Questionnaire (${q.by === "simulated" ? "answered by the simulated user, in character" : "answered by the participant"})${scoreLine ? `: ${scoreLine}` : ""}`),

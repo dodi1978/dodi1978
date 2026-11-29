@@ -60,7 +60,7 @@ test("real users fill in the questionnaire after the chat, and scores reach the 
   const token = (await call("PUT", `/api/projects/${projectId}/share`, { share: { enabled: true, requireConsent: false } })).data.share.token;
   const config = await pub("GET", `/api/public/${token}`);
   assert.deepEqual(config.data.questionnaire.instruments.map((i) => [i.key, i.points, i.items.length]), [["umux_lite", 7, 2], ["sus", 5, 10]]);
-  assert.equal(config.data.questionnaire.own[0].type, "scale10");
+  assert.deepEqual([config.data.questionnaire.own[0].type, config.data.questionnaire.own[0].min, config.data.questionnaire.own[0].max], ["rating", 0, 10], "older 0–10 questions become rating scales");
 
   const { conversationId, key } = (await pub("POST", `/api/public/${token}/start`, {})).data;
   await pub("POST", `/api/public/${token}/chat/${conversationId}/messages`, { key, text: "Can I cancel?" });
@@ -112,4 +112,66 @@ test("simulated users can fill in the questionnaire in character", async (t) => 
   const pid = plain.data.conversationIds[0];
   for (let i = 0; i < 20; i++) if ((await call("POST", `/api/conversations/${pid}/step`)).data.done) break;
   assert.equal((await call("GET", `/api/conversations/${pid}`)).data.conversation.meta.questionnaire, undefined);
+});
+
+test("own questions of every type, and items left out of standard questionnaires", async (t) => {
+  const q = sanitiseQuestionnaire({
+    instruments: ["bus11", "sus"],
+    removed: { bus11: [0, 1], sus: [9], umux_lite: [0, 1] },
+    own: [
+      { text: "How warm was the chatbot?", type: "rating", min: 1, max: 10, low: "Cold", high: "Warm" },
+      { text: "What did you use it for?", type: "multi", options: ["Booking", "Cancelling", "Booking", ""] },
+      { text: "Which device?", type: "choice", options: ["Phone", "Laptop"] },
+      { text: "Bad scale", type: "rating", min: 5, max: 3 },
+      { text: "Anything else?", type: "text" },
+      { text: "Agree?", type: "likert7" },
+    ],
+  });
+  assert.deepEqual(q.removed, { bus11: [0, 1], sus: [9] }, "every item of UMUX-LITE cannot be left out");
+  assert.deepEqual(q.own[1].options, ["Booking", "Cancelling"], "duplicate and empty options are dropped");
+  assert.deepEqual([q.own[3].min, q.own[3].max], [1, 3], "a scale starts at 0 or 1 and runs upwards");
+  assert.deepEqual([q.own[5].type, q.own[5].min, q.own[5].max, q.own[5].high], ["rating", 1, 7, "Strongly agree"]);
+  const bus = [null, null, 4, 4, 4, 3, 3, 3, 3, 1, 5];
+  const r = recordAnswers(q, {
+    bus11: bus, sus: [5, 1, 5, 1, 5, 1, 5, 1, 5, null],
+    own: { q1: 9, q2: ["Cancelling", "Booking", "Nonsense"], q3: "Phone", q4: 2, q5: "  ", q6: 8 },
+  });
+  assert.equal(r.scores.bus11.adapted, true);
+  assert.equal(r.scores.bus11.items, 9);
+  assert.equal(r.scores.bus11.mean, 3.33);
+  assert.equal(r.scores.bus11.factors.accessibility, undefined, "a factor with all its items left out has no mean");
+  assert.equal(r.scores.sus, undefined, "SUS with an item left out has no standard score");
+  assert.deepEqual(r.answers.own, { q1: 9, q2: ["Cancelling", "Booking"], q3: "Phone", q4: 2 }, "out-of-range (8 on 1–7) and empty answers are dropped");
+  assert.deepEqual(r.removed, { bus11: [0, 1], sus: [9] });
+});
+
+test("deleted items are not shown or asked, and simulated answers land on the right items", async (t) => {
+  const claude = fakeClaude();
+  const { call, projectId } = await setup(t, claude);
+  await call("PUT", `/api/projects/${projectId}/questionnaire`, { questionnaire: {
+    instruments: ["bus11"], removed: { bus11: [0, 1] },
+    own: [{ text: "What did you use it for?", type: "multi", options: ["Booking", "Cancelling"] }, { text: "Warmth", type: "rating", min: 0, max: 10 }],
+  } });
+  const token = (await call("PUT", `/api/projects/${projectId}/share`, { share: { enabled: true, requireConsent: false } })).data.share.token;
+  const form = (await call("GET", `/api/public/${token}`, undefined, { auth: false })).data.questionnaire;
+  assert.deepEqual(form.instruments[0].items.map((i) => i.index), [2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.equal(form.instruments[0].items[0].text, "Communicating with the chatbot was clear.");
+
+  const p = (await call("POST", `/api/projects/${projectId}/personas`, { name: "Calm member", description: "A library member." })).data.persona;
+  const run = await call("POST", `/api/projects/${projectId}/runs`, { kind: "simulated", personaIds: [p.id], count: 1, minTurns: 1, maxTurns: 2, questionnaire: true });
+  const id = run.data.conversationIds[0];
+  for (let i = 0; i < 20; i++) if ((await call("POST", `/api/conversations/${id}/step`)).data.done) break;
+  const prompt = claude.calls.at(-1).messages[0].content;
+  assert.doesNotMatch(prompt, /easily detectable|easy to find the chatbot/, "deleted items are not asked");
+  assert.equal(claude.calls.at(-1).schema.properties.bus11.minItems, 9);
+  const meta = (await call("GET", `/api/conversations/${id}`)).data.conversation.meta;
+  assert.deepEqual(meta.questionnaire.answers.bus11, [null, null, 4, 4, 4, 4, 4, 4, 4, 4, 4]);
+  assert.equal(meta.questionnaire.scores.bus11.adapted, true);
+  assert.deepEqual(meta.questionnaire.answers.own, { q1: ["Booking"], q2: 4 });
+
+  const m = await call("GET", `/api/projects/${projectId}/results/measures`);
+  const keys = m.data.questionnaire.map((x) => x.name);
+  assert.ok(keys.includes("What did you use it for? – Booking"));
+  assert.ok(keys.includes("Warmth (0–10)"));
+  assert.match(m.data.questionnaire.find((x) => x.key === "q_bus11").definition, /Adapted: items 1, 2 left out/);
 });

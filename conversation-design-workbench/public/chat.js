@@ -206,18 +206,34 @@ function questionnaire(parts) {
   const blocks = [];
   const getters = {};
   for (const inst of form.instruments) {
-    const qs = inst.items.map((t) => scaleQuestion(t, inst.points, inst.anchors));
-    getters[inst.key] = () => qs.map((q) => q.get());
+    const qs = inst.items.map((it) => ({ index: it.index, ...scaleQuestion(it.text, inst.points, inst.anchors) }));
+    // Answers by position in the published questionnaire (items left out stay empty).
+    getters[inst.key] = () => {
+      const full = [];
+      for (const q of qs) full[q.index] = q.get();
+      return Array.from({ length: Math.max(0, ...qs.map((q) => q.index + 1)) }, (_, i) => full[i] ?? null);
+    };
     blocks.push(h("div", { class: "q-block" },
       h("p", { class: "small muted" }, `For each statement, choose from 1 (${inst.anchors[0].toLowerCase()}) to ${inst.points} (${inst.anchors[1].toLowerCase()}).`),
       qs.map((q) => q.node)));
   }
   const own = {};
   const ownNodes = form.own.map((q) => {
-    if (q.type === "likert5" || q.type === "likert7" || q.type === "scale10") {
-      const sq = q.type === "scale10" ? scaleQuestion(q.text, 11, ["Not at all", "Extremely"], 0) : scaleQuestion(q.text, q.type === "likert7" ? 7 : 5, ["Strongly disagree", "Strongly agree"]);
+    if (q.type === "rating") {
+      const sq = scaleQuestion(q.text, q.max - q.min + 1, [q.low || "", q.high || ""], q.min);
       own[q.id] = sq.get;
       return sq.node;
+    }
+    if (q.type === "multi") {
+      const name = `own-${q.id}`;
+      const boxes = q.options.map((o, i) => h("input", { type: "checkbox", name, id: `${name}-${i}`, value: o }));
+      own[q.id] = () => {
+        const picked = boxes.filter((b) => b.checked).map((b) => b.value);
+        return picked.length ? picked : null;
+      };
+      return h("fieldset", { class: "q-item" }, h("legend", {}, q.text),
+        h("p", { class: "small muted", style: "margin:0 0 0.4rem; clear:both" }, "Tick all that apply."),
+        h("div", { class: "q-choices" }, boxes.map((b, i) => h("label", { class: "q-choice", for: b.id }, b, ` ${q.options[i]}`))));
     }
     if (q.type === "text") {
       const area = h("textarea", { id: `own-${q.id}`, rows: 3, maxlength: 2000 });

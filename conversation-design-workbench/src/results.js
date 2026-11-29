@@ -281,7 +281,9 @@ function questionnaireMeasures(questionnaire, convs) {
   };
   for (const key of Object.keys(INSTRUMENTS).filter((k) => used.has(k))) {
     const def = INSTRUMENTS[key];
-    out.push({ key: `q_${key}`, name: `${def.name}: score (0–100)`, format: "number", definition: `Mean score of complete questionnaires (median in brackets). ${def.scoring}`, source: def.source, calc: scored(key, (s) => s?.score) });
+    const gone = questionnaire.removed?.[key] ?? [];
+    const adaptedNote = gone.length ? (key === "bus11" ? ` Adapted: item${gone.length > 1 ? "s" : ""} ${gone.map((i) => i + 1).join(", ")} left out, so the score uses the remaining items.` : ` Item${gone.length > 1 ? "s" : ""} ${gone.map((i) => i + 1).join(", ")} left out: no standard score is given for answers without them.`) : "";
+    out.push({ key: `q_${key}`, name: `${def.name}: score (0–100)`, format: "number", definition: `Mean score of complete questionnaires (median in brackets). ${def.scoring}${adaptedNote}`, source: def.source, calc: scored(key, (s) => s?.score) });
     if (key === "bus11") {
       for (const f of def.factors) {
         out.push({ key: `q_bus11_${f.key}`, name: `BUS-11: ${f.name} (1–5)`, format: "number", definition: `Mean of the factor's item${f.items.length > 1 ? "s" : ""} (items ${f.items.map((i) => i + 1).join(", ")}), 1–5.`, source: def.source, calc: scored(key, (s) => s?.factors?.[f.key]) });
@@ -294,13 +296,13 @@ function questionnaireMeasures(questionnaire, convs) {
       out.push({ key: `q_own_${q.id}`, name: `${q.text} (answered)`, format: "percent", definition: "Free-text answers given, out of the questionnaires returned. Read them on each conversation's page.", calc: (cs) => { const r = cs.filter((c) => c.meta?.questionnaire); return share(r.filter((c) => c.meta.questionnaire.answers?.own?.[q.id]).length, r.length); } });
     } else if (q.type === "yes_no") {
       out.push({ key: `q_own_${q.id}`, name: `${q.text} (yes)`, format: "percent", definition: "Answers Yes, out of those who answered.", calc: (cs) => { const v = vals(cs); return share(v.filter((x) => x === true).length, v.length); } });
-    } else if (q.type === "choice") {
+    } else if (q.type === "choice" || q.type === "multi") {
       for (const [i, o] of q.options.entries()) {
-        out.push({ key: `q_own_${q.id}_${i}`, name: `${q.text} – ${o}`, format: "percent", definition: "Chose this option, out of those who answered.", calc: (cs) => { const v = vals(cs); return share(v.filter((x) => x === o).length, v.length); } });
+        out.push({ key: `q_own_${q.id}_${i}`, name: `${q.text} – ${o}`, format: "percent", definition: q.type === "multi" ? "Ticked this option, out of those who answered (several options could be ticked, so these can add up to more than 100%)." : "Chose this option, out of those who answered.", calc: (cs) => { const v = vals(cs); return share(v.filter((x) => (Array.isArray(x) ? x.includes(o) : x === o)).length, v.length); } });
       }
     } else {
-      const range = q.type === "likert7" ? "1–7" : q.type === "scale10" ? "0–10" : "1–5";
-      out.push({ key: `q_own_${q.id}`, name: `${q.text} (${range})`, format: "number", definition: "Mean answer (median in brackets), out of those who answered.", calc: (cs) => { const v = vals(cs).map(Number); return { value: mean(v), median: median(v), n: v.length }; } });
+      const range = `${q.min ?? 1}–${q.max ?? 5}`;
+      out.push({ key: `q_own_${q.id}`, name: `${q.text} (${range})`, format: "number", definition: `Mean rating (median in brackets), out of those who answered${q.low || q.high ? `; ${q.min} = ${q.low || "lowest"}, ${q.max} = ${q.high || "highest"}` : ""}.`, calc: (cs) => { const v = vals(cs).map(Number); return { value: mean(v), median: median(v), n: v.length }; } });
     }
   }
   return out;
