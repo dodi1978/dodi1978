@@ -743,7 +743,7 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
   }
 
   // Coded results compared across groups of conversations (persona, bot version, type…).
-  // coder: "human" (your coding), "ai", or "best" (yours where you coded a unit, else the AI's).
+  // coder: "human" (your coding) or "ai".
   // Percentages are of the units coded with that code in the group; a superior category
   // counts the units coded with it or any of its subordinate categories.
   async function byGroup({ db }, { id }, _body, url) {
@@ -751,17 +751,15 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
     const { set, codes } = await loadLevel(db, id, levelParam(url));
     const by = GROUPINGS[q.get("by") ?? ""] !== undefined ? q.get("by") ?? "" : "";
     // "both": you and the AI side by side (the two coders are the columns, instead of groups).
-    const coder = ["human", "ai", "best", "both"].includes(q.get("coder")) ? q.get("coder") : "best";
+    const coder = ["human", "ai", "both"].includes(q.get("coder")) ? q.get("coder") : "human";
     const kind = q.get("kind") || "";
     const { sql, params } = unitQuery(set, new URLSearchParams(kind ? [["kind", kind]] : []));
     const units = await db.query(`SELECT ${set.applies_to === "conversation" ? "c.id" : "m.id"} AS unit_id, c.id AS conversation_id ${sql}`, params);
     const grouped = units.length ? groupAnnotations(await annotationsFor(db, id, units.map((u) => u.unit_id))) : {};
     const convs = Object.fromEntries((await loadConversations(db, set.project_id, kind)).map((c) => [c.id, c]));
     const pick = (g) => {
-      if (!g) return null;
-      if (coder === "human") return Object.keys(g.human).length ? g.human : null;
-      if (coder === "ai") return Object.keys(g.ai).length ? g.ai : null;
-      return Object.keys(g.human).length ? g.human : Object.keys(g.ai).length ? g.ai : null;
+      const c = g?.[coder === "ai" ? "ai" : "human"];
+      return c && Object.keys(c).length ? c : null;
     };
     const groups = new Map([["all", { key: "all", label: by ? "All" : "All units", n: 0, coded: 0, units: [] }]]);
     if (coder === "both") {

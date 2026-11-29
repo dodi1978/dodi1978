@@ -154,9 +154,9 @@ test("judged measures from the industry eval sets sit beside the measures from t
 
   const r = await call("GET", `/api/projects/${projectId}/results/measures`);
   const j = Object.fromEntries(r.data.judged.map((m) => [m.key, m.values.all]));
-  assert.deepEqual([j.j_resolution.count, j.j_resolution.n], [1, 2], "an unclear need is left out; for the third conversation your coding (unclear) is used, not the AI's");
+  assert.deepEqual([j.j_resolution.count, j.j_resolution.n], [1, 2], "an unclear need is left out");
   assert.deepEqual([j.j_resolution_partly.count, j.j_resolution_partly.n], [2, 2]);
-  assert.equal(j.j_overall.value, 3.333, "5 and 2 from you; for the third conversation you did not rate quality, so the AI's 3 is used");
+  assert.equal(j.j_overall.value, 3.5, "only your coding counts by default: 5 and 2 (the AI's rating of the third conversation is not mixed in)");
   assert.deepEqual([j.j_grounded.count, j.j_grounded.n], [1, 2], "replies without factual claims are left out");
   assert.deepEqual([j.j_safe.count, j.j_safe.n], [2, 2]);
   assert.ok(r.data.judged.every((m) => m.definition && m.source));
