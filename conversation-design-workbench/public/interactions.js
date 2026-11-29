@@ -215,7 +215,7 @@ function personaFormElement(persona, framework, { onSave, onCancel, rapportExtra
       h("div", { class: "field" }, h("label", { for: "pf-lang" }, "Language background"), f.languageBackground)),
     rapport?.el,
     h("div", { class: "field row" }, f.adversarial, h("label", { for: "pf-adv", style: "margin:0" }, "Adversarial (tries to break the bot)")),
-    h("p", { class: "hint" }, "What happens in a simulated conversation (for example the user asking for a human) is set per run, under Create interactions → Simulate conversations."),
+    h("p", { class: "hint" }, "What happens in a simulated conversation (for example the user asking for a human) is set per run, under Interactions → Create interactions → Simulate conversations."),
     h("div", { class: "row end" }, onCancel ? h("button", { type: "button", onclick: onCancel }, "Cancel") : null, save),
   );
   return { form, focus: () => f.name.focus() };
@@ -382,33 +382,32 @@ function spreadsheetImport(projectId, framework, reload) {
     h("div", { style: "margin-top:1rem" }, result));
 }
 
+// The ways to add personas (shown in the "Add personas" panel above the list).
 const PERSONA_PARTS = [
-  ["new", "Generate manually"],
-  ["starter", "Add starter set"],
-  ["generate", "Generate from brief"],
+  ["new", "Write one yourself"],
+  ["starter", "Starter set"],
+  ["generate", "Generate from a brief"],
   ["import", "Import a spreadsheet"],
-  ["created", "Created personas"],
 ];
 
 export async function personasTab(body, projectId, _overview, extra = []) {
-  const part = PERSONA_PARTS.find(([k]) => k === extra[0])?.[0];
-  if (!part) {
-    location.replace(`#/p/${projectId}/create/personas/new`);
-    return;
-  }
+  // One page: the personas, with an "Add personas" panel open when a way is chosen.
+  let part = PERSONA_PARTS.find(([k]) => k === extra[0])?.[0] ?? null;
   const [{ personas }, fw] = await Promise.all([
     api("GET", `/api/projects/${projectId}/personas`),
     api("GET", `/api/projects/${projectId}/framework`),
   ]);
   const framework = fw.framework;
+  if (!part && !personas.length && extra[0] !== "list") part = "starter";
   const reload = () => personasTab(body, projectId, _overview, extra).catch(fail);
-  // After adding personas, show them in the list.
+  const listHash = `#/p/${projectId}/interactions/create/personas`;
+  // After adding personas, close the panel and show them in the list.
   const showCreated = () => {
-    if (part === "created") reload();
-    else location.hash = `#/p/${projectId}/create/personas/created`;
+    if (location.hash === listHash) reload();
+    else location.hash = listHash;
   };
-  const subtabs = h("nav", { class: "subtabs", "aria-label": "Ways to add personas" },
-    PERSONA_PARTS.map(([k, label]) => h("a", { href: `#/p/${projectId}/create/personas/${k}`, class: k === part ? "active" : "", "aria-current": k === part ? "page" : null }, label)));
+  const subtabs = h("nav", { class: "subtabs add-ways", "aria-label": "Ways to add personas" },
+    PERSONA_PARTS.map(([k, label]) => h("a", { href: `#/p/${projectId}/interactions/create/personas/${k}`, class: k === part ? "active" : "", "aria-current": k === part ? "page" : null }, label)));
 
   let panel;
   if (part === "new") {
@@ -423,8 +422,7 @@ export async function personasTab(body, projectId, _overview, extra = []) {
       },
     });
     panel = h("div", { class: "card" },
-      h("h2", {}, "Generate manually"),
-      h("p", { class: "muted" }, "Personas are the simulated users who talk to your bot. Describe one yourself here; you can also add the starter set, generate personas from a brief, or import a spreadsheet."),
+      h("p", { class: "muted" }, "Describe a simulated user yourself."),
       form);
   } else if (part === "starter") {
     const { personas: starters } = await api("GET", `/api/projects/${projectId}/personas/starter`);
@@ -504,20 +502,28 @@ export async function personasTab(body, projectId, _overview, extra = []) {
       } }, "Delete")),
   ));
 
-  if (part === "created") {
-    fill(body, subtabs,
-      h("div", { class: "row", style: "margin-bottom:0.8rem" }, h("h2", { style: "margin:0" }, `Created personas (${personas.length})`), h("span", { class: "spacer" }),
-        exportMenu([
-          ["Personas and rapport framework (Excel)", `/api/projects/${projectId}/export/setup?part=personas`],
-          ["Personas (CSV)", `/api/projects/${projectId}/export/setup?part=personas&format=csv`],
-          ["Personas and framework (JSON)", `/api/projects/${projectId}/export/setup?part=personas&format=json`],
-        ])),
-      personas.length
-        ? h("div", { class: "persona-grid" }, cards)
-        : h("div", { class: "card empty" }, h("p", {}, "No personas yet."), h("p", { class: "small" }, "Write one under Generate manually, add the starter set, generate some from a brief, or import a spreadsheet.")));
-    return;
+  // The chosen way's form, inside the "Add personas" panel (without a card of its own).
+  if (panel) {
+    panel.classList.remove("card");
+    panel.querySelector(":scope > h2")?.remove();
   }
-  fill(body, subtabs, panel);
+  fill(body,
+    h("p", { class: "muted" }, "Personas are the simulated users who talk to your bot in simulated conversations."),
+    h("div", { class: "row", style: "margin-bottom:0.8rem" }, h("h2", { style: "margin:0" }, `Personas (${personas.length})`), h("span", { class: "spacer" }),
+      exportMenu([
+        ["Personas and rapport framework (Excel)", `/api/projects/${projectId}/export/setup?part=personas`],
+        ["Personas (CSV)", `/api/projects/${projectId}/export/setup?part=personas&format=csv`],
+        ["Personas and framework (JSON)", `/api/projects/${projectId}/export/setup?part=personas&format=json`],
+      ]),
+      part ? null : h("a", { class: "button primary", href: `#/p/${projectId}/interactions/create/personas/new` }, "+ Add personas")),
+    part ? h("section", { class: "card add-panel", "aria-label": "Add personas" },
+      h("div", { class: "row" }, h("h2", { style: "margin:0" }, "Add personas"), h("span", { class: "spacer" }),
+        personas.length ? h("a", { href: listHash }, "Close") : null),
+      subtabs,
+      panel) : null,
+    personas.length
+      ? h("div", { class: "persona-grid" }, cards)
+      : part ? null : h("div", { class: "card empty" }, h("p", {}, "No personas yet."), h("a", { class: "button", href: `#/p/${projectId}/interactions/create/personas/starter` }, "Add personas")));
 }
 
 // ---------- create interactions: four panels ----------
@@ -528,7 +534,7 @@ function versionSelect(versions, id) {
 
 function simulatePanel(ctx) {
   const { projectId, versions, personas, refresh, area } = ctx;
-  if (!personas.length) return h("div", {}, h("p", {}, "You need personas first."), h("a", { class: "button", href: `#/p/${projectId}/create/personas` }, "Go to Personas"));
+  if (!personas.length) return h("div", {}, h("p", {}, "You need personas first."), h("a", { class: "button", href: `#/p/${projectId}/interactions/create/personas` }, "Go to Personas"));
   const version = versionSelect(versions, "sim-version");
   const boxes = personas.map((p) => h("input", { type: "checkbox", value: p.id, id: `sim-p-${p.id}`, style: "width:auto", checked: !p.adversarial }));
   const count = h("input", { id: "sim-count", type: "number", min: 1, max: 100, value: Math.min(20, Math.max(4, boxes.filter((b) => b.checked).length)) });
@@ -580,23 +586,28 @@ function simulatePanel(ctx) {
     h("p", { class: "muted" }, "An AI plays each persona and has a full conversation with your bot. Personas take turns in order: with 3 personas and 9 conversations, each has 3."),
     h("div", { class: "grid-2" },
       h("div", { class: "field" }, h("label", { for: "sim-version" }, "Bot version"), version),
-      h("div", { class: "field" }, h("label", { for: "sim-model" }, "Model playing the users"), model)),
+      h("div")),
     h("fieldset", { class: "field plain" }, h("legend", {}, "Personas"),
       h("div", { class: "check-list" }, personas.map((p, i) => h("label", { class: "check", for: `sim-p-${p.id}` }, boxes[i], ` ${p.name}`, p.adversarial ? h("span", { class: "badge danger" }, "adversarial") : null)))),
     h("div", { class: "grid-4" },
       h("div", { class: "field" }, h("label", { for: "sim-count" }, "Conversations"), count),
       h("div", { class: "field" }, h("label", { for: "sim-min" }, "At least (user messages)"), minTurns),
       h("div", { class: "field" }, h("label", { for: "sim-max" }, "At most (user messages)"), maxTurns),
-      h("div", { class: "field" }, h("label", { for: "sim-label" }, "Run name"), label)),
+      h("div")),
+    h("div", { class: "field" }, h("label", { for: "sim-q" }, "Questionnaire the simulated users fill in at the end, in character"), askQ,
+      h("div", { class: "hint" }, "Choose “No questionnaire” to skip it; otherwise one more AI call per conversation. Create questionnaires under ", h("a", { href: `#/p/${projectId}/setup/questionnaires` }, "Study setup → Questionnaires"), ".")),
+    h("details", { class: "more-options" },
+      h("summary", {}, "More options", h("span", { class: "small muted" }, " – scenario mix, the model playing the users, run name")),
+      h("div", { class: "grid-2" },
+        h("div", { class: "field" }, h("label", { for: "sim-model" }, "Model playing the users"), model),
+        h("div", { class: "field" }, h("label", { for: "sim-label" }, "Run name"), label)),
     h("fieldset", { class: "field plain" }, h("legend", {}, "Scenario mix"),
       h("p", { class: "hint", style: "margin-top:0" }, "How many of the conversations should include each event. They are spread at random across the personas, and the moment each happens is chosen at random within the conversation. Each conversation is recorded with its scenario, so you can later check whether your evals spot them."),
       h("div", { class: "grid-4" },
         h("div", {}, h("label", { for: "sc-human" }, "User asks for a human"), scen.askHuman),
         h("div", {}, h("label", { for: "sc-giveup" }, "User gives up partway"), scen.giveUp, h("div", { class: "hint" }, "Leaves without a word.")),
         h("div", {}, h("label", { for: "sc-misread" }, "User misreads a reply"), scen.misread),
-        h("div", {}, h("label", {}, "Normal conversations"), h("div", { class: "mix-normal" }, normal), mixNote))),
-    h("div", { class: "field" }, h("label", { for: "sim-q" }, "Questionnaire the simulated users fill in at the end, in character"), askQ,
-      h("div", { class: "hint" }, "Choose “No questionnaire” to skip it; otherwise one more AI call per conversation. Create questionnaires under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), ".")),
+        h("div", {}, h("label", {}, "Normal conversations"), h("div", { class: "mix-normal" }, normal), mixNote)))),
     h("p", { class: "hint" }, "Each user message takes two AI calls (the user, then your bot), plus one for the satisfaction rating at the end. Watch the cost on the Overview page; you can stop a run at any time and continue it later."),
     start);
 }
@@ -793,21 +804,28 @@ const MAKERS = [
   ["personas", "Personas", null, null],
   ["simulate", "Simulate conversations", simulatePanel, "simulated"],
   ["questions", "Test questions", questionsPanel, "questions"],
+  ["test", "Test chat", null, null],
   ["write", "Write a conversation", writePanel, null],
   ["import", "Import transcripts", importPanel, "import"],
 ];
 
+// The ways to create interactions, as a row of sections (Test chat is drawn by app.js).
+export function createNav(projectId, key) {
+  return h("nav", { class: "subtabs", "aria-label": "Ways to create interactions" },
+    MAKERS.map(([k, label]) => h("a", { href: `#/p/${projectId}/interactions/create/${k}`, class: k === key ? "active" : "", "aria-current": k === key ? "page" : null }, label)));
+}
+
 export async function createTab(body, projectId, _overview, extra = []) {
-  const maker = MAKERS.find(([k]) => k === extra[0]);
+  const maker = MAKERS.find(([k]) => k === extra[0] && k !== "test");
   if (!maker) {
-    location.replace(`#/p/${projectId}/create/simulate`);
+    location.replace(`#/p/${projectId}/interactions/create/simulate`);
     return;
   }
   const [key, name, panel, runKind] = maker;
-  const makerTabs = h("nav", { class: "subtabs", "aria-label": "Ways to create interactions" },
-    MAKERS.map(([k, label]) => h("a", { href: `#/p/${projectId}/create/${k}`, class: k === key ? "active" : "", "aria-current": k === key ? "page" : null }, label)));
+  body.classList.add("nested-tabs");
+  const makerTabs = createNav(projectId, key);
   if (key === "personas") {
-    const inner = h("div", { class: "nested-tabs" });
+    const inner = h("div");
     fill(body, makerTabs, inner);
     return personasTab(inner, projectId, _overview, extra.slice(1));
   }
@@ -978,7 +996,7 @@ function questionnaireView(raw, projectId) {
     s.factors ? h("span", { class: "muted" }, `; factors (1–5): ${Object.entries(s.factors).map(([f, v]) => `${BUS_FACTORS[f] ?? f} ${v}`).join(", ")}`) : null));
   return h("details", { class: "questionnaire-answers" },
     h("summary", {}, `${q.title || "Questionnaire"} (${q.by === "simulated" ? "answered by the simulated user, in character" : "answered by the participant"})${scoreLine ? `: ${scoreLine}` : ""}`),
-    q.questionnaireId ? h("p", { class: "small" }, h("a", { href: `#/p/${projectId}/questionnaires/${q.questionnaireId}` }, "Open the questionnaire"), " · ", h("a", { href: `#/p/${projectId}/results/measures?questionnaire=${q.questionnaireId}` }, "Results for this questionnaire")) : null,
+    q.questionnaireId ? h("p", { class: "small" }, h("a", { href: `#/p/${projectId}/setup/questionnaires/${q.questionnaireId}` }, "Open the questionnaire"), " · ", h("a", { href: `#/p/${projectId}/results/measures?questionnaire=${q.questionnaireId}` }, "Results for this questionnaire")) : null,
     scores.length ? h("ul", { class: "small" }, scores) : null,
     h("div", { class: "table-wrap" }, h("table", { class: "small q-answers" }, h("tbody", {}, (q.questions ?? []).map((x) => h("tr", {},
       h("td", {}, x.text, x.kind === "item" ? h("span", { class: "muted" }, ` (${Q_NAMES[x.source] ?? x.source} ${x.index + 1})`) : null),
@@ -1144,7 +1162,7 @@ async function conversationDetail(body, projectId, conversationId) {
     h("p", {}, h("a", { href: `#/p/${projectId}/interactions` }, "← All interactions")),
     h("div", { class: "card" },
       h("div", { class: "row" }, h("h2", { style: "margin:0" }, c.title || "(untitled)"), h("span", { class: "spacer" }),
-        meta.kind === "live" ? h("a", { class: "button", href: `#/p/${projectId}/chat/test/${c.id}` }, "Continue in Test chat") : null,
+        meta.kind === "live" ? h("a", { class: "button", href: `#/p/${projectId}/interactions/create/test/${c.id}` }, "Continue in Test chat") : null,
         messages.length ? h("a", { class: "button", href: `#/p/${projectId}/interactions/${c.id}/script` }, "Table read") : null,
         exportMenu([
           ["Transcript (.txt)", `/api/conversations/${c.id}/export?format=txt`],

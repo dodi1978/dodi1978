@@ -243,8 +243,17 @@ async function getProject({ db }, { id }) {
             (SELECT count(*)::int FROM chunks WHERE project_id = $1 AND embedded) AS embedded,
             (SELECT count(*)::int FROM bot_versions WHERE project_id = $1) AS versions,
             (SELECT count(*)::int FROM conversations WHERE project_id = $1) AS conversations,
-            (SELECT count(*)::int FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.project_id = $1) AS messages`,
-    [id],
+            (SELECT count(*)::int FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.project_id = $1) AS messages,
+            (SELECT count(*)::int FROM bot_versions WHERE project_id = $1 AND COALESCE(settings->>'systemPrompt', '') <> $2) AS own_instructions,
+            (SELECT count(*)::int FROM personas WHERE project_id = $1) AS personas,
+            (SELECT count(*)::int FROM questionnaires WHERE project_id = $1) AS questionnaires,
+            (SELECT count(*)::int FROM conversations WHERE project_id = $1 AND meta->>'kind' = 'real') AS real_users,
+            (SELECT count(*)::int FROM code_sets WHERE project_id = $1) AS code_sets,
+            (SELECT count(DISTINCT unit_id)::int FROM annotations WHERE project_id = $1 AND coder = 'human') AS coded_by_you,
+            (SELECT count(DISTINCT unit_id)::int FROM annotations WHERE project_id = $1 AND coder = 'ai') AS coded_by_ai,
+            (SELECT count(*)::int FROM (SELECT unit_id FROM annotations WHERE project_id = $1 GROUP BY unit_id HAVING count(DISTINCT coder) = 2) x) AS coded_by_both,
+            (SELECT count(*)::int FROM export_log WHERE project_id = $1) AS exports`,
+    [id, DEFAULT_BOT.systemPrompt],
   );
   const recent = await db.query(
     `SELECT 'conversation' AS type, title AS name, updated_at AS at FROM conversations WHERE project_id = $1
@@ -253,7 +262,8 @@ async function getProject({ db }, { id }) {
      ORDER BY at DESC LIMIT 8`,
     [id],
   );
-  return { project: projectSummary(project), counts, recent, usage: await projectUsage(db, id) };
+  const share = project.share ? sanitiseShare({}, project.share) : null;
+  return { project: projectSummary(project), counts, share: { enabled: Boolean(share?.enabled), questionnaire: Boolean(share?.questionnaireId) }, recent, usage: await projectUsage(db, id) };
 }
 
 async function touch(db, projectId) {

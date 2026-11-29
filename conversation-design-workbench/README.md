@@ -32,15 +32,14 @@ A web app for conversation designers and researchers: build a RAG chatbot over y
 
 | Tab | What is in it |
 |---|---|
-| Overview | Project details, counts, API cost, recent activity |
-| Chatbot design | **RAG** (documents, indexing, try the search) and **System settings** (instructions, model, versions) |
-| Chat | **Real user chat** (the link for participants, its settings including the questionnaire after the chat, and recent chats with real users) and **Test chat** (chat with the bot yourself) |
-| Questionnaires | Saved questionnaires (title, standard items from BUS-11, SUS and UMUX-LITE, your own questions) |
-| Create interactions | **Personas** (with its own sections: **Generate manually** – the persona form, with the rapport framework, editable from there; **Add starter set**; **Generate from brief**; **Import a spreadsheet**; **Created personas**), then the tools for creating interactions: **Simulate conversations**, **Test questions**, **Write a conversation**, **Import transcripts**; and the runs |
-| Interactions | Every interaction, simulated or real, labelled by type (real users set apart from those created in the workbench), with counts per type, filters and a page per conversation |
-| Coding | **Codebook** (code sets and their codes; library), **Code by hand**, **AI coding** |
-| Results | **Measures** (standard measures from the records), **Coded results** (counts and percentages per code and category, you and the AI side by side, or compared across groups), **Agreement** (you vs the AI), **Find & read** (search and filter by code) |
+| Overview | **Your project, step by step** (what is done, what is next, with links), project details, counts, API cost, recent activity |
+| Study setup | **Knowledge base** (documents, indexing, try the search), **Bot settings** (instructions, model, versions), **Participant chat** (the link for participants and its settings, including the questionnaire after the chat, and recent chats with real users), **Questionnaires** (saved questionnaires from BUS-11, SUS and UMUX-LITE items and your own questions) |
+| Interactions | **All interactions** (every interaction, simulated or real, labelled by type, with counts, filters, a page per conversation and the table read) and **Create interactions**: **Personas** (one page: your personas, with “Add personas” to write one, add the starter set, generate from a brief or import a spreadsheet; the rapport framework is edited from the persona form), **Simulate conversations**, **Test questions**, **Test chat** (chat with the bot yourself), **Write a conversation**, **Import transcripts**, with the runs |
+| Coding | **Codebook** (code sets and their codes; one “Add a code set” for the ready-made library, your library, a file, or an empty set), **Code by hand**, **AI coding** |
+| Results | **Measures** (from the records, judged, questionnaires), **Coded results** (counts and percentages per code and category, compared across groups or yours and the AI's side by side), **Agreement** (you vs the AI), **Find & read** (search and filter by code) |
 | Exports | Every export in one place (data, setup, results, questionnaires, code sets, NVivo, complete archive) and the export history |
+
+Every tab has an **Export** menu for what it shows. Rarely needed settings are under **More options** (a code's condition and the unit it is coded on; the AI coder's model and effort; a simulation's scenario mix, the model playing the users, and the run name). Results use the same **Whose coding** choice everywhere (only mine by default; only the AI's; side by side or either where it makes sense). Addresses from earlier versions of the menu still work and redirect.
 
 ## Exports (Stage 6)
 
@@ -54,13 +53,13 @@ Everything in a project can be exported. Every export is recorded in the **expor
   - **Questionnaires**: the questions, and the answers, per questionnaire.
   - **Code sets**: a Workbench file (.json, importable under Coding → Codebook → Import a code set file), a REFI-QDA codebook (.qdc) or a readable spreadsheet.
   - **Export history**: date, what, the filters or choices used, file name and size, with “Download again” (the same export with the current data) and “Clear history”.
-- **Export buttons on each tab** for what that tab shows: Chatbot design (the chatbot), Chat → Real user chat (real-user conversations, NVivo package, chat settings and runs), Personas, Questionnaires (questions, answers), Interactions (with the current filters: workbook, CSV per level, NVivo package), each conversation (transcript .txt, or Excel with its messages, codes, passages and answers), Codebook (each code set), and each Results page as shown (Measures, Coded results, Agreement, Find & read).
+- **Export buttons on each tab** for what that tab shows: Study setup (the chatbot; the participant chat: real-user conversations, NVivo package, chat settings and runs), Personas, Questionnaires (questions, answers), Interactions (with the current filters: workbook, CSV per level, NVivo package), each conversation (transcript .txt, or Excel with its messages, codes, passages and answers), Codebook (each code set), and each Results page as shown (Measures, Coded results, Agreement, Find & read).
 - **Not included**, on purpose: the passphrase, the secret address of the chat link, API keys and the search embeddings. Coding cannot be carried into NVivo, ATLAS.ti or MAXQDA (they cannot import it); it is in the Excel workbook. Whole projects cannot be imported back (code sets can).
 - Netlify sends at most about 6 MB per response; for very large projects, export the data in parts with the filters.
 
 ## Questionnaires (Stage 5)
 
-- **Questionnaires tab**: any number of questionnaires per project, each saved under a **title**, with an introduction and an ordered list of questions. Create one empty or from whole standard questionnaires; edit, duplicate or delete it (answers already given are kept).
+- **Study setup → Questionnaires**: any number of questionnaires per project, each saved under a **title**, with an introduction and an ordered list of questions. Create one empty or from whole standard questionnaires; edit, duplicate or delete it (answers already given are kept).
 - **Item bank**: add **single items** from the standard questionnaires, or all of them, to put together your own selection:
   - **BUS-11** (chatBot Usability Scale; Borsci et al. 2023), 11 items, 1–5. The item wording is prefilled: check it against the published scale before use.
   - **SUS** (Brooke 1996), 10 items, 1–5.
@@ -68,7 +67,7 @@ Everything in a project can be exported. Every export is recorded in the **expor
   - Items can be reworded (e.g. “system” → “chatbot”), reordered and deleted, and mixed with your own questions.
 - **Your own questions**: rating scale (from 0 or 1 to 2–10, with end labels, or a common scale), multiple choice with one answer, multiple choice with several answers, yes/no, and open question.
 - **Standard scores** are calculated when the items they need are included: SUS (0–100: odd items − 1, 5 − even items, × 2.5) and UMUX-LITE (0–100: (item 1 + item 2 − 2) / 12 × 100; the older SUS regression is not applied) need every item; BUS-11 (0–100 from the mean, plus factor means 1–5) is scored on the items included, marked “adapted” when not all 11 are. The editor shows which scores your selection allows. Every item also gets its own mean under Results.
-- **Linking**: Chat → Real user chat chooses the questionnaire shown after the chat (after the satisfaction rating); Create interactions → Simulate conversations chooses the one simulated users fill in, in character; Interactions can be filtered by the questionnaire answered, and each conversation's page shows the answers with a link to the questionnaire; Results → Measures shows one questionnaire at a time (choose which), compared across groups.
+- **Linking**: Study setup → Participant chat chooses the questionnaire shown after the chat (after the satisfaction rating); Interactions → Create interactions → Simulate conversations chooses the one simulated users fill in, in character; Interactions can be filtered by the questionnaire answered, and each conversation's page shows the answers with a link to the questionnaire; Results → Measures shows one questionnaire at a time (choose which), compared across groups.
 - Answers are stored with the questions as they were asked, so later edits do not change earlier records. A project's questionnaire from the first version of this stage is moved into the tab automatically, with its answers.
 
 ## Results (Stage 4)
@@ -98,7 +97,7 @@ Everything in a project can be exported. Every export is recorded in the **expor
 
 ## Real users (public chat link)
 
-Under Chat → Real user chat, every project has a link (switched off until you switch it on) (`/c/<code>`) that participants open without the passphrase. They see an information text and, optionally, a consent statement to agree to; then they chat with the chosen bot version, and can end the chat or press "Talk to a person" (recorded as an escalation). At the end they can give a 1–5 satisfaction rating with a comment. Conversations are saved as source `real`, with consent time, how the chat ended and the rating; chats closed without ending are shown as "not ended". Participants never see passages or settings. Limits per link: chats per 24 hours and messages per chat. The link can be switched off or replaced (the old one then stops working).
+Under Study setup → Participant chat, every project has a link (switched off until you switch it on) (`/c/<code>`) that participants open without the passphrase. They see an information text and, optionally, a consent statement to agree to; then they chat with the chosen bot version, and can end the chat or press "Talk to a person" (recorded as an escalation). At the end they can give a 1–5 satisfaction rating with a comment. Conversations are saved as source `real`, with consent time, how the chat ended and the rating; chats closed without ending are shown as "not ended". Participants never see passages or settings. Limits per link: chats per 24 hours and messages per chat. The link can be switched off or replaced (the old one then stops working).
 
 ## Configuration (environment variables)
 

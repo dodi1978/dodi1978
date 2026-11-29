@@ -106,7 +106,7 @@ async function measuresPage(body, projectId) {
         field("rm-by", "Compare by", select("rm-by", GROUPINGS, by, (v) => nav({ by: v }))),
         field("rm-kind", "Interactions", select("rm-kind", TYPES, kind, (v) => nav({ kind: v })))),
       h("div", { class: "grid-2" },
-        field("rm-judged", "Judged measures use", select("rm-judged", CODERS, judgedBy, (v) => nav({ judged: v === "human" ? "" : v }))),
+        field("rm-judged", "Whose coding (judged measures)", select("rm-judged", CODERS, judgedBy, (v) => nav({ judged: v === "human" ? "" : v }))),
         data.questionnaires.length
           ? field("rm-questionnaire", "Questionnaire", select("rm-questionnaire", data.questionnaires.map((q) => [q.id, `${q.title}${q.deleted ? " (deleted)" : ""} – answered ${q.answered}×`]), data.questionnaireId, (v) => nav({ questionnaire: v })))
           : h("div")),
@@ -122,7 +122,7 @@ async function measuresPage(body, projectId) {
           section(chosenQ ? `Questionnaire: ${chosenQ.title}${chosenQ.deleted ? " (deleted)" : ""}` : "Questionnaires", data.questionnairesReturned ? `what people said afterwards; answered in ${plural(data.questionnairesReturned, "conversation")}` : "what people said afterwards"),
           !data.questionnaires.length
             ? [h("tr", {}, h("td", { colspan: groups.length + 1, class: "small muted" },
-                "No questionnaires yet. Put one together under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), "; real users answer it after the chat, and simulated users can answer it in character."))]
+                "No questionnaires yet. Put one together under ", h("a", { href: `#/p/${projectId}/setup/questionnaires` }, "Questionnaires"), "; real users answer it after the chat, and simulated users can answer it in character."))]
             : !data.questionnairesReturned
               ? [h("tr", {}, h("td", { colspan: groups.length + 1, class: "small muted" }, "Nobody has answered this questionnaire yet (in these interactions)."))]
               : data.questionnaire.map(row))))),
@@ -146,7 +146,7 @@ async function codesPage(body, projectId) {
   const set = sets.find((s) => s.id === params.get("set")) ?? sets.find((s) => s.humanUnits || s.aiUnits) ?? sets[0];
   const level = set.levels?.includes(params.get("level")) ? params.get("level") : set.appliesTo;
   const by = params.get("by") ?? "";
-  const coder = ["human", "ai", "both"].includes(params.get("coder")) ? params.get("coder") : by ? "human" : "both";
+  const coder = ["human", "ai", "both"].includes(params.get("coder")) ? params.get("coder") : "human";
   const kind = params.get("kind") ?? "";
   const usedOnly = params.get("used") === "1";
   const state = { set: set.id, level: set.levels?.length > 1 ? level : "", by, coder, kind, used: usedOnly ? "1" : "" };
@@ -154,7 +154,7 @@ async function codesPage(body, projectId) {
   const data = await api("GET", `/api/code-sets/${set.id}/by-group?${new URLSearchParams([["level", level], ["by", by], ["coder", coder], ["kind", kind]].filter(([, v]) => v))}`);
   const groups = data.groups;
   const codesByKey = Object.fromEntries(set.codes.map((c) => [c.key, c]));
-  const findLink = (code, value) => `#/p/${projectId}/results/find?${new URLSearchParams([["set", set.id], ["code", code], ["value", value], ["kind", kind], ["coder", coder === "human" || coder === "ai" ? coder : ""]].filter(([, v]) => v))}`;
+  const findLink = (code, value) => `#/p/${projectId}/results/find?${new URLSearchParams([["set", set.id], ["code", code], ["value", value], ["kind", kind], ["coder", coder === "both" ? "either" : coder]].filter(([, v]) => v))}`;
   const unitWord = UNIT_SHORT[level];
 
   const cards = data.codes.map((r) => {
@@ -163,7 +163,7 @@ async function codesPage(body, projectId) {
     const shown = usedOnly ? r.rows.filter((row) => groups.some((g) => row.cells[g.key].count)) : r.rows;
     const head = h("tr", {}, h("th", { scope: "col" }, "Category"), groups.map((g) => h("th", { scope: "col", class: "num-cell" }, g.label, h("span", { class: "n block" }, `${r.coded[g.key] ?? 0} coded`))));
     const rows = shown.map((row) => h("tr", { class: `level-${depth(row)}${row.superior ? " superior" : ""}` },
-      h("th", { scope: "row" }, h("a", { href: findLink(r.key, row.value), title: "Find these units and read them" }, row.label), row.superior ? h("span", { class: "muted small" }, " (total)") : null),
+      h("th", { scope: "row" }, h("a", { href: findLink(r.key, row.value), title: "Find these and read them" }, row.label), row.superior ? h("span", { class: "muted small" }, " (total)") : null),
       groups.map((g) => {
         const c = row.cells[g.key];
         return shareCell(c.share, h("span", {}, h("strong", {}, String(c.count)), h("span", { class: "n" }, ` ${pct(c.share)}`)), `${row.label}, ${g.label}: ${c.count} of ${r.coded[g.key] ?? 0} coded ${unitWord}`);
@@ -172,7 +172,7 @@ async function codesPage(body, projectId) {
     const total = groups.reduce((n, g) => n + (r.coded[g.key] ?? 0), 0);
     return h("div", { class: "card" },
       h("div", { class: "row" }, h("h3", { style: "margin:0" }, r.name), h("span", { class: "spacer" }),
-        h("span", { class: "small muted" }, code?.type === "multi" ? "Several categories per unit: a column can add up to more than 100%." : "")),
+        h("span", { class: "small muted" }, code?.type === "multi" ? "Several categories per item: a column can add up to more than 100%." : "")),
       !total ? h("p", { class: "small muted" }, "Not coded yet.")
         : shown.length || meanRow
           ? h("div", { class: "table-wrap" }, h("table", { class: "results-table coded" }, h("thead", {}, head), h("tbody", {}, rows, meanRow)))
@@ -180,7 +180,7 @@ async function codesPage(body, projectId) {
   });
 
   const both = coder === "both";
-  const coderSel = field("rc-coder", "Whose coding", select("rc-coder", [["both", "Mine and the AI's, side by side"], ...CODERS], coder, (v) => nav({ coder: v, by: v === "both" ? "" : by })));
+  const coderSel = field("rc-coder", "Whose coding", select("rc-coder", [...CODERS, ["both", "Mine and the AI's, side by side"]], coder, (v) => nav({ coder: v, by: v === "both" ? "" : by })));
   const bySel = field("rc-by", "Compare by", select("rc-by", GROUPINGS, both ? "" : by, (v) => nav({ by: v, coder: v && coder === "both" ? "human" : coder })));
   const levelSel = set.levels?.length > 1 ? field("rc-level", "Units", select("rc-level", set.levels.map((l) => [l, UNIT_SHORT[l]]), level, (v) => nav({ level: v }))) : null;
   const coded = (key) => groups.find((g) => g.key === key)?.coded ?? 0;
@@ -249,14 +249,14 @@ async function findPage(body, projectId) {
   const set = sets.find((s) => s.id === params.get("set")) ?? null;
   const code = set?.codes.find((c) => c.key === params.get("code")) ?? null;
   const value = params.get("value") ?? "";
-  const coder = params.get("coder") ?? "";
+  const coder = ["human", "ai", "either"].includes(params.get("coder")) ? params.get("coder") : "human";
   const kind = params.get("kind") ?? "";
 
   const qInput = h("input", { id: "fr-q", type: "search", value: text, placeholder: "Words in a message, e.g. refund" });
   const setSel = h("select", { id: "fr-set" }, h("option", { value: "" }, "No code filter"), sets.map((s) => h("option", { value: s.id, selected: s.id === set?.id }, s.name)));
   const codeSel = h("select", { id: "fr-code" });
   const valueSel = h("select", { id: "fr-value" });
-  const coderSel = select("fr-coder", [["", "You or the AI"], ["human", "You"], ["ai", "The AI"]], coder, () => {});
+  const coderSel = select("fr-coder", [...CODERS, ["either", "Mine or the AI's"]], coder, () => {});
   const kindSel = select("fr-kind", TYPES, kind, () => {});
   const drawCodes = () => {
     const s = sets.find((x) => x.id === setSel.value);
@@ -285,11 +285,11 @@ async function findPage(body, projectId) {
     go(projectId, "find", new URLSearchParams([["q", qInput.value.trim()], ["set", setSel.value], ["code", setSel.value ? codeSel.value : ""], ["value", setSel.value ? valueSel.value : ""], ["coder", setSel.value ? coderSel.value : ""], ["kind", kindSel.value]]));
   } },
     h("div", { class: "grid-2" }, field("fr-q", "Search", qInput), field("fr-kind", "Interactions", kindSel)),
-    h("div", { class: "grid-4 find-codes" }, field("fr-set", "Coded with", setSel), field("fr-code", "Code", codeSel), field("fr-value", "Category", valueSel), field("fr-coder", "Coded by", coderSel)),
-    h("div", { class: "row" }, h("button", { class: "primary", type: "submit" }, "Find"), h("span", { class: "small muted" }, "Search words, choose a code, or both. A superior category also finds the units coded with its subordinate categories.")));
+    h("div", { class: "grid-4 find-codes" }, field("fr-set", "Coded with", setSel), field("fr-code", "Code", codeSel), field("fr-value", "Category", valueSel), field("fr-coder", "Whose coding", coderSel)),
+    h("div", { class: "row" }, h("button", { class: "primary", type: "submit" }, "Find"), h("span", { class: "small muted" }, "Search words, choose a code, or both. A superior category also finds everything coded with its subordinate categories.")));
 
   if (!text && !code) {
-    fill(body, subtabs(projectId, "find"), form, h("p", { class: "muted" }, "Find messages by their words, or units by how they were coded, and read them with their codes, the AI's reasons and your notes side by side."));
+    fill(body, subtabs(projectId, "find"), form, h("p", { class: "muted" }, "Find messages by their words, or by how they were coded, and read them with their codes, the AI's reasons and your notes side by side."));
     return;
   }
   const data = await api("GET", `/api/projects/${projectId}/find?${new URLSearchParams([["q", text], ["setId", set?.id ?? ""], ["code", code?.key ?? ""], ["value", value], ["coder", coder], ["kind", kind]].filter(([, v]) => v))}`);
@@ -335,7 +335,7 @@ async function findPage(body, projectId) {
       })(),
       codeBlocks.length ? hitCodes(codeBlocks, code) : h("p", { class: "small muted" }, "Not coded."));
   });
-  const what = [text && `containing “${text}”`, code && `coded ${code.name}${value ? `: ${formatValue({ ...code, type: code.type === "multi" ? "category" : code.type }, code.type === "yes_no" ? value === "true" : value)}` : ""}${coder ? ` by ${coder === "ai" ? "the AI" : "you"}` : ""}`].filter(Boolean).join(", ");
+  const what = [text && `containing “${text}”`, code && `coded ${code.name}${value ? `: ${formatValue({ ...code, type: code.type === "multi" ? "category" : code.type }, code.type === "yes_no" ? value === "true" : value)}` : ""}${code ? ` (${coder === "ai" ? "the AI's coding" : coder === "either" ? "your coding or the AI's" : "your coding"})` : ""}`].filter(Boolean).join(", ");
   const fq = new URLSearchParams([["q", text], ["setId", set?.id ?? ""], ["code", code?.key ?? ""], ["value", value], ["coder", coder], ["kind", kind]].filter(([, v]) => v));
   fill(body, subtabs(projectId, "find"), form,
     h("div", { class: "row export-bar" }, h("span", { class: "spacer" }), exportMenu([

@@ -577,3 +577,18 @@ a.button.primary { background: var(--accent); color: var(--accent-text); border-
 .export-gaps li { margin: 0.2rem 0; }
 @media (max-width: 600px) { .export-menu-list { left: 0; right: auto; min-width: 14rem; } }
 .export-bar { margin: -0.4rem 0 0.8rem; }
+
+/* Overview: the project's steps */
+.steps-groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem 1.5rem; margin-top: 0.5rem; }
+.steps-group h3 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 0 0 0.4rem; }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.55rem; }
+.steps li { display: grid; grid-template-columns: 1.5rem 1fr; gap: 0.5rem; align-items: start; }
+.step-mark { width: 1.3rem; height: 1.3rem; border-radius: 50%; border: 2px solid var(--border); display: grid; place-items: center; font-size: 0.75rem; font-weight: 700; margin-top: 0.1rem; }
+.steps li.is-done .step-mark { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+.steps li.is-next .step-mark { border-color: var(--accent); background: var(--accent-soft); }
+.steps li.is-next > div > a { font-weight: 650; }
+.steps li.is-optional:not(.is-done) .step-mark { border-style: dashed; }
+.steps li.is-neutral .step-mark { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 900px) { .steps-groups { grid-template-columns: 1fr; } }
+.add-panel { border-color: var(--accent); }
+.add-panel .add-ways { margin: 0.8rem 0; }
