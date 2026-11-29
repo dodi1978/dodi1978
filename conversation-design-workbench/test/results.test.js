@@ -116,3 +116,18 @@ test("coded results are compared across groups, and units can be found by code o
   assert.deepEqual(both.data.hits.map((h) => h.text), ["Cancel Tuesday"]);
   assert.equal((await call("GET", `/api/projects/${projectId}/find?q=cancel&kind=simulated`)).data.hits.length, 1);
 });
+
+test("coded results can show your coding and the AI's side by side", async (t) => {
+  const { call, projectId } = await setup(t);
+  const set = (await call("POST", `/api/projects/${projectId}/code-library`, { preset: "ccsarp_requests" })).data.set;
+  const units = (await call("GET", `/api/code-sets/${set.id}/units?limit=50`)).data.units;
+  const one = units.find((u) => u.text === "Cancel Tuesday").unitId;
+  await call("PUT", `/api/code-sets/${set.id}/units/${one}`, { values: { request_type: "request_for_action", head_act: "1_mood_derivable" } });
+  await call("POST", `/api/code-sets/${set.id}/units/${one}/ai`);
+  const r = await call("GET", `/api/code-sets/${set.id}/by-group?coder=both&by=type`);
+  assert.deepEqual(r.data.groups.map((g) => [g.key, g.label, g.coded]), [["human", "You", 1], ["ai", "AI", 1]], "the coders are the columns; the grouping is ignored");
+  assert.equal(r.data.unitsInScope, units.length);
+  const type = r.data.codes.find((c) => c.key === "request_type").rows;
+  assert.equal(type.find((x) => x.value === "request_for_action").cells.human.share, 1);
+  assert.equal(type.find((x) => x.value === "request_for_information").cells.ai.count, 1, "the test AI picks the middle category");
+});

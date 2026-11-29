@@ -750,7 +750,8 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
     const q = url?.searchParams ?? new URLSearchParams();
     const { set, codes } = await loadLevel(db, id, levelParam(url));
     const by = GROUPINGS[q.get("by") ?? ""] !== undefined ? q.get("by") ?? "" : "";
-    const coder = ["human", "ai", "best"].includes(q.get("coder")) ? q.get("coder") : "best";
+    // "both": you and the AI side by side (the two coders are the columns, instead of groups).
+    const coder = ["human", "ai", "best", "both"].includes(q.get("coder")) ? q.get("coder") : "best";
     const kind = q.get("kind") || "";
     const { sql, params } = unitQuery(set, new URLSearchParams(kind ? [["kind", kind]] : []));
     const units = await db.query(`SELECT ${set.applies_to === "conversation" ? "c.id" : "m.id"} AS unit_id, c.id AS conversation_id ${sql}`, params);
@@ -763,7 +764,21 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
       return Object.keys(g.human).length ? g.human : Object.keys(g.ai).length ? g.ai : null;
     };
     const groups = new Map([["all", { key: "all", label: by ? "All" : "All units", n: 0, coded: 0, units: [] }]]);
-    for (const u of units) {
+    if (coder === "both") {
+      groups.clear();
+      for (const [key, label] of [["human", "You"], ["ai", "AI"]]) {
+        const g = { key, label, n: units.length, coded: 0, units: [] };
+        for (const u of units) {
+          const c = grouped[u.unit_id]?.[key];
+          if (c && Object.keys(c).length) {
+            g.coded++;
+            g.units.push(c);
+          }
+        }
+        groups.set(key, g);
+      }
+    }
+    for (const u of coder === "both" ? [] : units) {
       const coding = pick(grouped[u.unit_id]);
       const targets = [groups.get("all")];
       if (by && convs[u.conversation_id]) {
@@ -779,7 +794,7 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
         }
       }
     }
-    const list = [groups.get("all"), ...orderGroups([...groups.values()].filter((g) => g.key !== "all"))];
+    const list = coder === "both" ? [...groups.values()] : [groups.get("all"), ...orderGroups([...groups.values()].filter((g) => g.key !== "all"))];
     const out = codes.filter((c) => c.type !== "comment").map((code) => {
       const cells = {};
       const coded = {};
@@ -820,7 +835,7 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
         })),
       };
     });
-    return { by, coder, level: set.applies_to, groups: list.map(({ units: _u, ...g }) => g), codes: out };
+    return { by: coder === "both" ? "" : by, coder, level: set.applies_to, unitsInScope: units.length, groups: list.map(({ units: _u, ...g }) => g), codes: out };
   }
 
   // Find & read: messages matching a text search, and/or units coded with a category

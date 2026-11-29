@@ -2,7 +2,9 @@
 
 import { state, h, api, toast, fail, plural, fill, busy, confirmDialog, messageView } from "./ui.js";
 
-const PARTS = [["codebook", "Codebook"], ["hand", "Code by hand"], ["ai", "AI coding"], ["applied", "Applied codes"], ["agreement", "Agreement"]];
+const PARTS = [["codebook", "Codebook"], ["hand", "Code by hand"], ["ai", "AI coding"]];
+// Agreement is shown under Results, with the other results of coding.
+export const RESULTS_PARTS = [["measures", "Measures"], ["codes", "Coded results"], ["agreement", "Agreement"], ["find", "Find & read"]];
 const UNIT_SHORT = { user: "user messages", bot: "bot replies", pair: "bot replies (with the user message)", conversation: "whole conversations" };
 const TYPE_FILTER = [["", "All types"], ["real", "Real users"], ["simulated", "Simulated"], ["single_question", "Test questions"], ["live", "Test chats"], ["written", "Written"], ["imported", "Imported"]];
 
@@ -27,12 +29,15 @@ function subtabs(projectId, current, setId, set = null) {
     if (level) p.set("level", level);
     return [...p].length ? `?${p}` : "";
   };
-  const nav = h("nav", { class: "subtabs", "aria-label": "Coding sections" },
-    PARTS.map(([key, label]) => h("a", { href: `#/p/${projectId}/coding/${key}${setId && key !== "codebook" ? `/${setId}` : ""}${suffix(key)}`, class: key === current ? "active" : "", "aria-current": key === current ? "page" : null }, label)));
+  const nav = current === "agreement"
+    ? h("nav", { class: "subtabs", "aria-label": "Results sections" },
+        RESULTS_PARTS.map(([key, label]) => h("a", { href: key === "agreement" ? `#/p/${projectId}/results/agreement/${setId}${level ? `?level=${level}` : ""}` : `#/p/${projectId}/results/${key}${key === "codes" && setId ? `?set=${setId}` : ""}`, class: key === current ? "active" : "", "aria-current": key === current ? "page" : null }, label)))
+    : h("nav", { class: "subtabs", "aria-label": "Coding sections" },
+        PARTS.map(([key, label]) => h("a", { href: `#/p/${projectId}/coding/${key}${setId && key !== "codebook" ? `/${setId}` : ""}${suffix(key)}`, class: key === current ? "active" : "", "aria-current": key === current ? "page" : null }, label)));
   if (!level) return nav;
   const levelSwitch = h("nav", { class: "level-switch", "aria-label": "What to code" },
     h("span", { class: "small muted" }, "This set codes:"),
-    set.levels.map((l) => h("a", { href: `#/p/${projectId}/coding/${current}/${setId}?level=${l}`, class: l === level ? "active" : "", "aria-current": l === level ? "true" : null },
+    set.levels.map((l) => h("a", { href: `#/p/${projectId}/${current === "agreement" ? "results" : "coding"}/${current}/${setId}?level=${l}`, class: l === level ? "active" : "", "aria-current": l === level ? "true" : null },
       `${UNIT_SHORT[l][0].toUpperCase()}${UNIT_SHORT[l].slice(1)} (${plural(set.allCodes.filter((c) => (c.unit ?? set.mainUnit) === l).length, "code")})`)));
   return h("div", {}, nav, levelSwitch);
 }
@@ -49,7 +54,7 @@ function query() {
 
 function go(projectId, part, setId, params) {
   const qs = params && [...params].some(([, v]) => v) ? `?${new URLSearchParams([...params].filter(([, v]) => v))}` : "";
-  location.hash = `#/p/${projectId}/coding/${part}${setId ? `/${setId}` : ""}${qs}`;
+  location.hash = `#/p/${projectId}/${part === "agreement" ? "results" : "coding"}/${part}${setId ? `/${setId}` : ""}${qs}`;
 }
 
 // ---------- category hierarchies ----------
@@ -213,7 +218,38 @@ function setPicker(sets, current, onChange) {
       sets.map((s) => h("option", { value: s.id, selected: s.id === current }, `${s.name} (${unitsLabel(s)})`))));
 }
 
+// Agreement under Results (its own page per code set, as in Coding).
+export async function agreementTab(body, projectId, setId) {
+  const { sets } = await api("GET", `/api/projects/${projectId}/code-sets`);
+  if (!sets.length) {
+    fill(body, subtabs(projectId, "agreement"), noCodingYet(projectId));
+    return;
+  }
+  const found = sets.find((s) => s.id === setId);
+  if (!found) {
+    location.replace(`#/p/${projectId}/results/agreement/${sets[0].id}`);
+    return;
+  }
+  return agreementPage(body, projectId, sets, atLevel(found, query().get("level")));
+}
+
+export function noCodingYet(projectId) {
+  return h("div", { class: "card empty" },
+    h("p", {}, "Nothing has been coded in this project yet, so there are no results to show."),
+    h("p", { class: "small muted" }, "Create a code set and code interactions under Coding (by hand, by AI, or both); the results appear here."),
+    h("a", { class: "button", href: `#/p/${projectId}/coding/codebook` }, "Go to Coding"));
+}
+
 export async function codingTab(body, projectId, _overview, extra = []) {
+  // The results of coding moved to Results.
+  if (extra[0] === "agreement") {
+    location.replace(`#/p/${projectId}/results/agreement${extra[1] ? `/${extra[1]}` : ""}`);
+    return;
+  }
+  if (extra[0] === "applied") {
+    location.replace(`#/p/${projectId}/results/codes${extra[1] ? `?set=${extra[1]}` : ""}`);
+    return;
+  }
   const part = PARTS.find(([k]) => k === extra[0])?.[0];
   if (!part) {
     location.replace(`#/p/${projectId}/coding/codebook`);
@@ -233,9 +269,7 @@ export async function codingTab(body, projectId, _overview, extra = []) {
     return;
   }
   if (part === "hand") return handPage(body, projectId, sets, set);
-  if (part === "ai") return aiPage(body, projectId, sets, set);
-  if (part === "applied") return appliedPage(body, projectId, sets, set);
-  return agreementPage(body, projectId, sets, set);
+  return aiPage(body, projectId, sets, set);
 }
 
 // ---------- codebook ----------
@@ -270,7 +304,8 @@ async function codebookPage(body, projectId, sets, setId) {
       h("a", { class: "button", href: `#/p/${projectId}/coding/codebook/${s.id}` }, "Edit codes"),
       h("a", { class: "button", href: `#/p/${projectId}/coding/hand/${s.id}` }, "Code by hand"),
       h("a", { class: "button", href: `#/p/${projectId}/coding/ai/${s.id}` }, "AI coding"),
-      h("a", { class: "button", href: `#/p/${projectId}/coding/agreement/${s.id}` }, "Agreement"),
+      h("a", { class: "button", href: `#/p/${projectId}/results/codes?set=${s.id}` }, "Results"),
+      h("a", { class: "button", href: `#/p/${projectId}/results/agreement/${s.id}` }, "Agreement"),
       h("span", { class: "spacer" }),
       h("button", { class: "link-button", onclick: () => saveToLibrary(s, reload) }, s.inLibrary ? "Update in library" : "Save to library"),
       h("button", { class: "link-button", onclick: async () => { try { await api("POST", `/api/code-sets/${s.id}/duplicate`); reload(); } catch (err) { fail(err); } } }, "Duplicate"),
@@ -961,7 +996,7 @@ function kappaCell(r) {
 
 async function agreementPage(body, projectId, sets, set) {
   const data = await api("GET", `/api/code-sets/${set.id}/agreement?level=${set.appliesTo}`);
-  const reload = () => codingTab(body, projectId, null, ["agreement", set.id]).catch(fail);
+  const reload = () => agreementTab(body, projectId, set.id).catch(fail);
   const codesByKey = Object.fromEntries(set.codes.map((c) => [c.key, c]));
   const rows = data.codes.map((r) => {
     const code = codesByKey[r.key];
@@ -1026,58 +1061,3 @@ async function agreementPage(body, projectId, sets, set) {
         : h("p", { class: "notice" }, "Code some units yourself (Code by hand) and have the AI code the same units (AI coding, “Coded by me”), then come back here.")));
 }
 
-// ---------- applied codes ----------
-
-// Which codes and categories were applied, by you and by the AI, shown as each code's
-// hierarchy with a pair of bars per category. Superior categories count the units
-// coded with them or with any of their subordinate categories.
-async function appliedPage(body, projectId, sets, set) {
-  const params = query();
-  const kind = params.get("kind") || "";
-  const usedOnly = params.get("used") === "1";
-  const keep = (changes) => {
-    const next = { kind, used: usedOnly ? "1" : "", level: set.levels?.length > 1 ? set.appliesTo : "", ...changes };
-    return new URLSearchParams(Object.entries(next).filter(([, v]) => v));
-  };
-  const data = await api("GET", `/api/code-sets/${set.id}/frequencies?level=${set.appliesTo}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}`);
-  const codesByKey = Object.fromEntries(set.codes.map((c) => [c.key, c]));
-
-  const legend = h("div", { class: "viz-legend", "aria-hidden": "true" },
-    h("span", { class: "key" }, h("span", { class: "swatch s-you" }), "You"),
-    h("span", { class: "key" }, h("span", { class: "swatch s-ai" }), "AI"));
-
-  const cards = data.codes.map((r) => {
-    const code = codesByKey[r.key];
-    const head = h("div", { class: "row" }, h("h3", { style: "margin:0" }, r.name), h("span", { class: "spacer" }),
-      h("span", { class: "small muted" }, `applied to ${plural(r.applied.human, "unit")} by you, ${plural(r.applied.ai, "unit")} by the AI`));
-    if (!r.categories) return h("div", { class: "card applied-card" }, head, h("p", { class: "small muted" }, code?.type === "comment" ? "Comments are not counted by category." : "Numbers are not counted by category."));
-    const max = Math.max(1, ...r.categories.flatMap((c) => [c.human, c.ai]));
-    const depth = (c) => (c.parent ? 1 + depth(r.categories.find((x) => x.value === c.parent) ?? {}) : 0);
-    const shown = usedOnly ? r.categories.filter((c) => c.human || c.ai) : r.categories;
-    if (!shown.length) return h("div", { class: "card applied-card" }, head, h("p", { class: "small muted" }, "No category of this code has been applied yet."));
-    const rows = shown.map((c) => {
-      const path = code?.options ? formatValue({ ...code, type: "category" }, c.value) : c.label;
-      const tip = `${path}: you ${plural(c.human, "unit")}, AI ${plural(c.ai, "unit")}${c.superior ? " (including its subordinate categories)" : ""}`;
-      return h("div", { class: `viz-row level-${depth(c)} ${c.superior ? "superior" : ""}`, title: tip, tabindex: "0", "aria-label": tip },
-        h("div", { class: "viz-label" }, c.label, c.superior ? h("span", { class: "muted small" }, " (total)") : null),
-        h("div", { class: "viz-bars" },
-          h("div", { class: "viz-bar-line" }, h("span", { class: "viz-bar b-you", style: `width:${(c.human / max) * 100}%` }), h("span", { class: "viz-num" }, c.human)),
-          h("div", { class: "viz-bar-line" }, h("span", { class: "viz-bar b-ai", style: `width:${(c.ai / max) * 100}%` }), h("span", { class: "viz-num" }, c.ai))));
-    });
-    return h("div", { class: "card applied-card viz-root" }, head, h("div", { class: "viz-tree" }, rows));
-  });
-
-  fill(body, subtabs(projectId, "applied", set.id, set),
-    h("div", { class: "card" },
-      h("div", { class: "grid-2" },
-        setPicker(sets, set.id, (id) => go(projectId, "applied", id, keep({}))),
-        h("div", { class: "field" }, h("label", { for: "ap-kind" }, "Interactions"),
-          h("select", { id: "ap-kind", onchange: (e) => go(projectId, "applied", set.id, keep({ kind: e.target.value })) },
-            TYPE_FILTER.map(([v, l]) => h("option", { value: v, selected: kind === v }, l))))),
-      h("p", {}, h("strong", {}, plural(data.unitsInScope, "unit")), ` (${UNIT_SHORT[set.appliesTo]}) · you have coded ${data.coded.human} · the AI has coded ${data.coded.ai}`),
-      h("p", { class: "small muted" }, "Each code is shown with its hierarchy: superior categories in bold, subordinate categories indented under them. Bars show how many units each category was applied to. A superior category's total includes the units coded with any of its subordinate categories. Hover or focus a row for details."),
-      h("div", { class: "row" }, legend, h("span", { class: "spacer" }),
-        h("label", { class: "check small used-only" }, h("input", { type: "checkbox", id: "ap-used", checked: usedOnly,
-          onchange: (e) => go(projectId, "applied", set.id, keep({ used: e.target.checked ? "1" : "" })) }), " Only show categories that were used"))),
-    data.coded.human || data.coded.ai ? cards : h("div", { class: "card empty" }, "Nothing has been coded with this set yet."));
-}
