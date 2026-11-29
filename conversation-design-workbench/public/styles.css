@@ -509,3 +509,13 @@ mark { background: #ffe58a; color: inherit; border-radius: 2px; padding: 0 1px; 
 .script-toolbar .check { white-space: nowrap; }
 .script-toolbar .check input { width: auto; margin: 0; }
 .results-table.coded tbody th:first-child { width: 36%; }
+
+/* Highlighted evidence for codes */
+mark.hl { background: var(--accent-soft); color: inherit; border-bottom: 2px solid var(--accent); border-radius: 2px; padding: 0 1px; }
+.msg.user mark.hl { background: rgba(255, 255, 255, 0.28); border-bottom-color: currentColor; }
+.hl-box { display: flex; flex-wrap: wrap; gap: 0.3rem 0.5rem; align-items: center; margin-top: 0.4rem; }
+.hl-chip { display: inline-flex; align-items: center; gap: 0.2rem; font-size: 0.82rem; background: var(--accent-soft); border-radius: 999px; padding: 0.1rem 0.25rem 0.1rem 0.6rem; }
+.hl-chip .link-button { padding: 0 0.3rem; font-size: 0.95rem; line-height: 1; }
+.code-evidence { font-size: 0.82rem; color: var(--muted); }
+.label-row { align-items: center; margin-bottom: 0.3rem; }
+.label-row label { margin: 0; }

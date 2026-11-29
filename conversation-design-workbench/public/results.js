@@ -1,7 +1,7 @@
 // Stage 4 pages: standard measures, coded results compared across groups, and Find & read.
 
 import { h, api, fail, plural, fill, when } from "./ui.js";
-import { formatValue } from "./coding.js";
+import { formatValue, markText } from "./coding.js";
 
 const PARTS = [["measures", "Measures"], ["codes", "Coded results"], ["find", "Find & read"]];
 const TYPES = [["", "All types"], ["real", "Real users"], ["simulated", "Simulated"], ["single_question", "Test questions"], ["live", "Test chats"], ["written", "Written"], ["imported", "Imported"]];
@@ -241,6 +241,7 @@ async function findPage(body, projectId) {
         const { human, ai } = codes[c.key];
         const line = (a, who) => h("li", { class: code && c.key === code.key && sid === set?.id ? "is-match" : "" },
           h("span", { class: "code-name" }, c.name), ": ", h("strong", {}, formatValue(c, a.value)), " ", h("span", { class: `who ${who === "AI" ? "w-ai" : "w-you"}` }, who),
+          a.highlights?.length ? h("div", { class: "code-evidence" }, `Highlighted: ${a.highlights.map((x) => `“${x.text}”`).join(" · ")}`) : null,
           a.note ? h("div", { class: "code-note-text" }, who === "AI" ? `AI's reason: ${a.note}` : `Your note: ${a.note}`) : null,
           who === "you & AI" && ai?.note ? h("div", { class: "code-note-text" }, `AI's reason: ${ai.note}`) : null);
         if (human && ai && JSON.stringify(human.value) === JSON.stringify(ai.value)) return [line(human, "you & AI")];
@@ -249,6 +250,8 @@ async function findPage(body, projectId) {
       return items.length ? { matched: Boolean(code && sid === set?.id), node: h("div", { class: "applied-set" }, h("div", { class: "applied-set-name" }, s.name), h("ul", {}, items)) } : null;
     }).filter(Boolean);
     const c = hit.conversation;
+    // Your highlighted evidence for the code searched for, marked in the text.
+    const evidence = code ? hit.codes.filter((a) => a.setId === set?.id && a.codeKey === code.key).flatMap((a) => a.highlights ?? []) : [];
     const who = hit.unitType === "conversation" ? "Whole conversation" : hit.role === "user" ? (c.personaName ? `User (${c.personaName})` : "User") : "Bot";
     return h("article", { class: "card hit" },
       h("div", { class: "row hit-head" },
@@ -259,7 +262,11 @@ async function findPage(body, projectId) {
         h("span", { class: "spacer" }),
         h("a", { class: "small", href: `#/p/${projectId}/interactions/${hit.conversationId}/script` }, "Table read")),
       hit.previous ? h("div", { class: "hit-prev" }, h("span", { class: "hit-who" }, hit.previous.role === "user" ? "User" : "Bot"), h("span", {}, hit.previous.text.length > 400 ? `${hit.previous.text.slice(0, 400)}…` : hit.previous.text)) : null,
-      h("div", { class: `hit-text ${hit.role === "user" ? "is-user" : ""}` }, h("span", { class: "hit-who" }, who), h("span", {}, hit.unitType === "conversation" ? (c.title || "") : highlight(hit.text, text))),
+      (() => {
+        const span = h("span", {}, hit.unitType === "conversation" ? (c.title || "") : highlight(hit.text, text));
+        for (const x of evidence) if (x.messageId === hit.unitId) markText(span, x.text, code.name);
+        return h("div", { class: `hit-text ${hit.role === "user" ? "is-user" : ""}` }, h("span", { class: "hit-who" }, who), span);
+      })(),
       codeBlocks.length ? hitCodes(codeBlocks, code) : h("p", { class: "small muted" }, "Not coded."));
   });
   const what = [text && `containing “${text}”`, code && `coded ${code.name}${value ? `: ${formatValue({ ...code, type: code.type === "multi" ? "category" : code.type }, code.type === "yes_no" ? value === "true" : value)}` : ""}${coder ? ` by ${coder === "ai" ? "the AI" : "you"}` : ""}`].filter(Boolean).join(", ");

@@ -992,6 +992,7 @@ function appliedCodes({ sets, annotations }) {
         const line = (a, who) => h("li", {},
           h("span", { class: "code-name" }, code.name), ": ", h("strong", {}, formatValue(code, a.value)),
           " ", h("span", { class: `who ${who === "AI" ? "w-ai" : "w-you"}` }, who),
+          a.highlights?.length ? h("div", { class: "code-evidence" }, `Highlighted: ${a.highlights.map((x) => `“${x.text}”`).join(" · ")}`) : null,
           a.note ? h("div", { class: "code-note-text" }, a.note) : null);
         if (human && ai && same(human.value, ai.value)) return line(human, "you & AI");
         return [human && line(human, "you"), ai && line(ai, "AI")].filter(Boolean);

@@ -84,6 +84,52 @@ export function formatValue(code, value) {
   return String(value);
 }
 
+// Wraps the first occurrence of a quote in an element's text in <mark class="hl">, across
+// formatting (bold, list items). Quotes are matched ignoring differences in white space.
+export function markText(root, quote, label = "") {
+  const want = String(quote).replace(/\s+/g, " ").trim().toLowerCase();
+  if (!want) return false;
+  const nodes = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+  // The text with white space collapsed, and where each character came from.
+  let flat = "";
+  const from = [];
+  let space = false;
+  nodes.forEach((n, ni) => {
+    for (let i = 0; i < n.data.length; i++) {
+      const ch = n.data[i];
+      if (/\s/.test(ch)) {
+        if (space || !flat) continue;
+        space = true;
+        flat += " ";
+      } else {
+        space = false;
+        flat += ch.toLowerCase();
+      }
+      from.push([ni, i]);
+    }
+  });
+  const at = flat.indexOf(want);
+  if (at < 0) return false;
+  const [startNode, startOff] = from[at];
+  const [endNode, endOff] = from[at + want.length - 1];
+  for (let ni = endNode; ni >= startNode; ni--) {
+    const n = nodes[ni];
+    const s = ni === startNode ? startOff : 0;
+    const e = ni === endNode ? endOff + 1 : n.data.length;
+    if (e <= s) continue;
+    const range = document.createRange();
+    range.setStart(n, s);
+    range.setEnd(n, e);
+    const mark = document.createElement("mark");
+    mark.className = "hl";
+    if (label) mark.title = label;
+    range.surroundContents(mark);
+  }
+  return true;
+}
+
 // codes: all codes of the set, so a condition on a superior category is met by its subordinates.
 function conditionMet(code, values, codes = []) {
   if (!code.condition) return true;
@@ -519,8 +565,7 @@ function codeEditor(set, code, reload) {
   type.addEventListener("change", showType);
   showType();
   const save = h("button", { class: "primary", type: "submit" }, code ? "Save code" : "Add code");
-  const holder = h("form", { class: "card code-editor", onsubmit: async (e) => {
-    e.preventDefault();
+  const currentPayload = () => {
     const payload = {
       name: name.value, definition: definition.value, type: type.value, instructions: instructions.value, memo: memo.value, unit: unitSel.value,
       options: optionPayload(),
@@ -528,6 +573,25 @@ function codeEditor(set, code, reload) {
       condition: condParent.value ? { codeKey: condParent.value, values: [...condValues.querySelectorAll("input:checked")].map((i) => i.value) } : null,
     };
     if (payload.condition && !payload.condition.values.length) payload.condition = null;
+    return payload;
+  };
+  // The AI drafts the instructions from the definition and categories as they are in the form.
+  const draft = h("button", { type: "button", class: "small", onclick: async () => {
+    if (instructions.value.trim() && !(await confirmDialog("Replace your instructions with an AI draft? The draft builds on what you have written.", "Draft"))) return;
+    const done = busy(draft, "Drafting…");
+    try {
+      const r = await api("POST", `/api/code-sets/${set.id}/draft-instructions`, currentPayload());
+      instructions.value = r.instructions;
+      instructions.focus();
+      toast("Draft added. Edit it as you like, then save the code.");
+    } catch (err) {
+      fail(err);
+    }
+    done();
+  } }, "Draft with AI");
+  const holder = h("form", { class: "card code-editor", onsubmit: async (e) => {
+    e.preventDefault();
+    const payload = currentPayload();
     const done = busy(save, "Saving…");
     try {
       if (code) await api("PATCH", `/api/codes/${code.id}`, payload);
@@ -548,7 +612,10 @@ function codeEditor(set, code, reload) {
     optionsBox,
     scaleBox,
     parents.length ? h("div", { class: "field" }, h("label", { for: "ce-cond" }, "Applies"), condParent, condValues) : null,
-    h("div", { class: "field" }, h("label", { for: "ce-instr" }, "Instructions for the AI coder"), instructions),
+    h("div", { class: "field" },
+      h("div", { class: "row label-row" }, h("label", { for: "ce-instr" }, "Instructions for the AI coder"), h("span", { class: "spacer" }), draft),
+      instructions,
+      h("div", { class: "hint" }, "“Draft with AI” writes decision rules and borderline cases from your definition and categories (a few pence). Check and edit the draft: it is used for AI coding once you save the code.")),
     h("div", { class: "field" }, h("label", { for: "ce-memo" }, "Your notes on this code"), memo, h("div", { class: "hint" }, "For you only: not shown to the AI, and changing them does not make a new version of the code.")),
     h("div", { class: "row end" }, h("button", { type: "button", onclick: () => holder.remove() }, "Cancel"), save));
   return holder;
@@ -670,6 +737,7 @@ async function handPage(body, projectId, sets, set) {
     const view = messageView(m);
     const isTarget = targetIdx === null || m.idx === targetIdx || (set.appliesTo === "pair" && m.idx === targetIdx - 1);
     view.classList.add(isTarget ? "target" : "context-msg");
+    if (isTarget) view.dataset.messageId = m.id;
     view.querySelectorAll("details").forEach((d) => { if (!(m.idx === targetIdx)) d.remove(); });
     return view;
   }));
@@ -678,6 +746,29 @@ async function handPage(body, projectId, sets, set) {
   // Notes per code for this unit (why you chose it, doubts, things to discuss).
   const notes = Object.fromEntries(Object.entries(unit.human).filter(([, v]) => v.explanation).map(([k, v]) => [k, v.explanation]));
   const openNotes = new Set(Object.keys(notes));
+  // Passages highlighted as evidence, per code: select words in the message, then “+ Highlight”.
+  const highlights = Object.fromEntries(Object.entries(unit.human).map(([k, v]) => [k, v.highlights ?? []]));
+  let lastSelection = null;
+  const onSelect = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return;
+    const node = sel.anchorNode?.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode;
+    const msg = node?.closest?.("[data-message-id]");
+    const text = sel.toString().trim();
+    if (msg && context.contains(msg) && text) lastSelection = { messageId: msg.dataset.messageId, text: text.slice(0, 1000) };
+  };
+  document.addEventListener("selectionchange", onSelect);
+  window.addEventListener("hashchange", () => document.removeEventListener("selectionchange", onSelect), { once: true });
+  const paintHighlights = () => {
+    context.querySelectorAll("mark.hl").forEach((m) => m.replaceWith(...m.childNodes));
+    context.normalize();
+    for (const code of codes) {
+      for (const x of highlights[code.key] ?? []) {
+        const bubble = context.querySelector(`[data-message-id="${CSS.escape(x.messageId)}"] .bubble`);
+        if (bubble) markText(bubble, x.text, code.name);
+      }
+    }
+  };
   const form = h("div", { class: "code-form" });
   let showAi = false;
   const drawForm = () => {
@@ -695,6 +786,21 @@ async function handPage(body, projectId, sets, set) {
       } else {
         control.append(h("button", { type: "button", class: "link-button small note-add", onclick: () => { openNotes.add(code.key); drawForm(); document.getElementById(`cn-${code.key}`)?.focus(); } }, "+ Note"));
       }
+      if (values[code.key] !== undefined) {
+        const quotes = highlights[code.key] ?? [];
+        control.append(h("div", { class: "hl-box" },
+          quotes.map((x, i) => h("span", { class: "hl-chip" }, `“${x.text.length > 80 ? `${x.text.slice(0, 80)}…` : x.text}”`,
+            h("button", { type: "button", class: "link-button", "aria-label": "Remove this highlight", onclick: () => { quotes.splice(i, 1); drawForm(); paintHighlights(); } }, "×"))),
+          h("button", { type: "button", class: "link-button small", title: "Select words in the message above first", onmousedown: (e) => e.preventDefault(), onclick: () => {
+            onSelect();
+            if (!lastSelection) return toast("Select words in the message above first, then click “+ Highlight”.", "error");
+            (highlights[code.key] ??= []).push(lastSelection);
+            lastSelection = null;
+            window.getSelection()?.removeAllRanges();
+            drawForm();
+            paintHighlights();
+          } }, "+ Highlight")));
+      }
       const ai = unit.ai[code.key];
       if (showAi && Object.keys(unit.ai).length) {
         control.append(h("div", { class: `ai-note ${ai && JSON.stringify(ai.value) === JSON.stringify(values[code.key]) ? "same" : ""}` },
@@ -704,13 +810,14 @@ async function handPage(body, projectId, sets, set) {
     }));
   };
   drawForm();
+  paintHighlights();
   const example = h("input", { type: "checkbox", id: "cx-example", checked: unit.isExample, style: "width:auto" });
   const aiToggle = Object.keys(unit.ai).length ? h("label", { class: "check small" }, h("input", { type: "checkbox", style: "width:auto", onchange: (e) => { showAi = e.target.checked; drawForm(); } }), " Show the AI's codes") : null;
   const save = h("button", { class: "primary", type: "button", onclick: async () => {
     const done = busy(save, "Saving…");
     try {
       // Only the codes on screen are saved; your other codes on this unit stay as they are.
-      await api("PUT", `/api/code-sets/${set.id}/units/${unit.unitId}`, { values, notes, isExample: example.checked, codeKeys: codes.map((c) => c.key), level: set.appliesTo });
+      await api("PUT", `/api/code-sets/${set.id}/units/${unit.unitId}`, { values, notes, highlights, isExample: example.checked, codeKeys: codes.map((c) => c.key), level: set.appliesTo });
       toast("Saved.");
       // Next: the following unit in the list (the saved one may drop out of a "not yet coded" list).
       const i = list.units.findIndex((u) => u.unitId === unit.unitId);
@@ -729,6 +836,7 @@ async function handPage(body, projectId, sets, set) {
   fill(pane,
     h("div", { class: "row" }, h("strong", {}, unit.title), h("span", { class: "badge" }, unit.kind ?? unit.source), h("span", { class: "spacer" }), aiToggle),
     context,
+    h("p", { class: "hint hl-tip" }, "To mark evidence, select words in the highlighted message, then click “+ Highlight” under the code they support."),
     form,
     h("div", { class: "row code-save" },
       h("label", { class: "check", for: "cx-example" }, example, " Use as an example for the AI"),
