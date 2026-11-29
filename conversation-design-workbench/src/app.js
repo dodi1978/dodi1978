@@ -14,6 +14,7 @@ import { parseImport, personasFromRows, readTableFile } from "./importer.js";
 import { GAAFFE, frameworkOf, sanitiseFramework } from "./framework.js";
 import { codingRoutes } from "./coding.js";
 import { resultsRoutes } from "./results.js";
+import { exportRoutes } from "./exports.js";
 import { INSTRUMENTS, OWN_TYPES, sanitiseQuestionnaire, questionnaireForm, recordAnswers, answerInCharacter, instrumentQuestions, scoringPlan, fromOldSettings, normaliseRecord } from "./questionnaires.js";
 
 const COOKIE = "cdw_session";
@@ -116,7 +117,7 @@ function routes() {
     ["POST", "/api/projects/:id/questions/generate", generateQuestionsRoute],
     ["POST", "/api/projects/:id/conversations/written", createWrittenConversation],
     ["POST", "/api/projects/:id/import", importConversations],
-  ].concat(codingRoutes({ HttpError, loadProject, requireText, logClaude }), resultsRoutes({ HttpError, loadProject, ensureQuestionnaires })).map(([method, pattern, handler]) => {
+  ].concat(codingRoutes({ HttpError, loadProject, requireText, logClaude }), resultsRoutes({ HttpError, loadProject, ensureQuestionnaires }), exportRoutes({ HttpError, loadProject })).map(([method, pattern, handler]) => {
     const names = [];
     const regex = new RegExp(`^${pattern.replace(/:(\w+)/g, (_, n) => (names.push(n), "([^/]+)"))}$`);
     return { method, regex, names, handler };
@@ -167,6 +168,8 @@ export function createApp({ db, claude, embedder, passphrase, fetchImpl = fetch,
           const params = Object.fromEntries(route.names.map((n, i) => [n, decodeURIComponent(match[i + 1])]));
           const body = ["POST", "PUT", "PATCH"].includes(request.method) ? await readBody(request) : {};
           const result = await route.handler(ctx, params, body, url);
+          // Files (exports) are sent as they are.
+          if (result instanceof Response) return result;
           return json(result ?? { ok: true });
         }
         throw new HttpError(404, "Not found.");

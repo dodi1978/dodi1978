@@ -2,7 +2,7 @@
 
 A web app for conversation designers and researchers: build a RAG chatbot over your own documents, create user interactions with it, and test standard and self-written evals on them, qualitatively and quantitatively.
 
-**Status: Stage 5 of 6** – projects, chatbot builder and test chat (stage 1); personas and creating interactions (stage 2); the codebook, coding by hand and by AI, and agreement (stage 3); standard measures, results and the table read (stage 4); questionnaires (stage 5). The full feature list and build order are in the shared feature-list document.
+**Status: all 6 stages built** – projects, chatbot builder and test chat (stage 1); personas and creating interactions (stage 2); the codebook, coding by hand and by AI, and agreement (stage 3); standard measures, results and the table read (stage 4); questionnaires (stage 5); exports (stage 6). The full feature list and build order are in the shared feature-list document.
 
 - To put it online: see [DEPLOY.md](DEPLOY.md) (Netlify, step by step).
 - Hosting: Netlify (static pages + one serverless function) with Postgres. The same code runs as a plain Node server (`npm start`), for example on Render.
@@ -39,7 +39,17 @@ A web app for conversation designers and researchers: build a RAG chatbot over y
 | Create interactions | **Personas** (with its own sections: **Generate manually** – the persona form, with the rapport framework, editable from there; **Add starter set**; **Generate from brief**; **Import a spreadsheet**; **Created personas**), then the tools for creating interactions: **Simulate conversations**, **Test questions**, **Write a conversation**, **Import transcripts**; and the runs |
 | Interactions | Every interaction, simulated or real, labelled by type (real users set apart from those created in the workbench), with counts per type, filters and a page per conversation |
 | Coding | **Codebook** (code sets and their codes; library), **Code by hand**, **AI coding** |
-| Results | **Measures** (standard measures from the records), **Coded results** (counts and percentages per code and category, you and the AI side by side, or compared across groups), **Agreement** (you vs the AI), **Find & read** (search and filter by code) |
+| Results | **Measures** (standard measures from the records), **Coded results** (counts and percentages per code and category, you and the AI side by side, or compared across groups), **Agreement** (you vs the AI), **Find & read** (search and filter by code), **Export** (Excel, CSV, NVivo package, code set files) |
+
+## Exports (Stage 6)
+
+- **Results → Export**, with filters (type, persona, bot version, run, questionnaire answered):
+  - **Excel workbook**: *About* (what each sheet and column means), *Conversations* (one row each: type, persona, bot version, run, planned scenario, how it ended, message counts, satisfaction, perceived rapport, questionnaire scores, and your and the AI's codes for whole conversations as columns), *Messages* (one row each: speaker, text, no-answer replies, response time, planned events, and your and the AI's codes for that message as columns), *Codes* (one row per code applied: value with its superior categories, stored value, coder, your note or the AI's reason, highlighted passages, code version, unit), one sheet per *questionnaire* (one row per conversation, one column per question, with scores), and *Codebook*. Numbers stay numbers, for SPSS, R, Stata or Excel.
+  - **CSV** of any one of these sheets (UTF-8 with a byte-order mark, so Excel shows accents correctly).
+  - **NVivo package** (zip): one text document per conversation (each turn a paragraph starting with “User:” or “Chatbot:”, for autocoding by speaker), a classification sheet (.xlsx and .csv; “Name” matches the document names), the code sets as a **REFI-QDA codebook** (codebook.qdc, for NVivo, ATLAS.ti and MAXQDA, with superior and subordinate categories as nested codes), and a step-by-step guide. Coding done in the Workbench is not transferred to NVivo; it is in the Excel workbook.
+  - **Code sets**: each as a Workbench file (.json) to share or reuse, a REFI-QDA codebook (.qdc) or a readable spreadsheet (.xlsx).
+- **Coding → Codebook → Import a code set file** adds a Workbench code set file (e.g. from a colleague) to the project, without coding.
+- Netlify sends at most about 6 MB per response; for very large projects, export in parts with the filters.
 
 ## Questionnaires (Stage 5)
 
@@ -129,6 +139,7 @@ TEST_DATABASE_URL=postgres://… node --test --test-concurrency=1 test/*.test.js
 | `src/framework.js` | The rapport framework (GAAFFE default) and persona rapport profiles |
 | `src/codebooks.js`, `src/coding.js`, `src/agreement.js` | The code library, coding (units, by hand, by AI) and agreement statistics |
 | `src/results.js` | Standard measures from the records, grouping for comparisons (find and coded results by group are in `src/coding.js`) |
+| `src/exports.js` | Excel and CSV exports, the NVivo package (documents, classification sheet, REFI-QDA codebook, guide), code set files and import |
 | `src/questionnaires.js` | Saved questionnaires: the item bank (BUS-11, SUS, UMUX-LITE), own questions, scoring from the items included, and simulated users answering in character |
 | `src/importer.js` | Reading CSV, Excel and pasted transcripts, and persona spreadsheets |
 | `src/ai.js`, `src/embeddings.js` | Claude and Voyage AI clients |

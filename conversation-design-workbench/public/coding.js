@@ -4,7 +4,7 @@ import { state, h, api, toast, fail, plural, fill, busy, confirmDialog, messageV
 
 const PARTS = [["codebook", "Codebook"], ["hand", "Code by hand"], ["ai", "AI coding"]];
 // Agreement is shown under Results, with the other results of coding.
-export const RESULTS_PARTS = [["measures", "Measures"], ["codes", "Coded results"], ["agreement", "Agreement"], ["find", "Find & read"]];
+export const RESULTS_PARTS = [["measures", "Measures"], ["codes", "Coded results"], ["agreement", "Agreement"], ["find", "Find & read"], ["export", "Export"]];
 const UNIT_SHORT = { user: "user messages", bot: "bot replies", pair: "bot replies (with the user message)", conversation: "whole conversations" };
 const TYPE_FILTER = [["", "All types"], ["real", "Real users"], ["simulated", "Simulated"], ["single_question", "Test questions"], ["live", "Test chats"], ["written", "Written"], ["imported", "Imported"]];
 
@@ -372,6 +372,26 @@ async function codebookPage(body, projectId, sets, setId) {
     h("div", { class: "grid-2" }, h("div", { class: "field" }, h("label", { for: "ns-name" }, "Name"), name), h("div", { class: "field" }, h("label", { for: "ns-applies" }, "Codes apply to"), applies)),
     create);
 
+  // Import a code set file exported from the Workbench (e.g. shared by a colleague).
+  const fileInput = h("input", { type: "file", id: "cs-import", accept: ".json,application/json", style: "width:auto" });
+  const importBtn = h("button", { type: "button", onclick: async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return toast("Choose a code set file first.", "error");
+    const done = busy(importBtn, "Importing…");
+    try {
+      const parsed = JSON.parse(await file.text());
+      const r = await api("POST", `/api/projects/${projectId}/code-sets/import`, { file: parsed });
+      toast(`Imported “${r.name}” with ${plural(r.codes, "code")}.`);
+      location.hash = `#/p/${projectId}/coding/codebook/${r.setId}`;
+    } catch (err) {
+      fail(err instanceof SyntaxError ? new Error("That file could not be read. Choose a .json code set file exported from the Workbench.") : err);
+      done();
+    }
+  } }, "Import");
+  const importCard = h("div", { class: "card" },
+    h("h2", {}, "Import a code set file"),
+    h("p", { class: "muted" }, "A code set exported from the Workbench (Results → Export → Code sets → Workbench file), for example one a colleague shared with you. It is added to this project as a new code set, without any coding."),
+    h("div", { class: "row" }, h("label", { class: "visually-hidden", for: "cs-import" }, "Code set file"), fileInput, importBtn));
   fill(body, subtabs(projectId, "codebook"),
     h("h2", { class: "section-title", style: "margin-top:0" }, `Code sets in this project (${sets.length})`),
     sets.length ? h("div", { class: "set-list" }, setCards) : h("p", { class: "muted" }, "No code sets yet. Add one from the library below, or create your own."),
@@ -381,7 +401,8 @@ async function codebookPage(body, projectId, sets, setId) {
     mine.length ? h("div", { class: "persona-grid" }, mine) : h("p", { class: "muted small" }, "None yet. Use “Save to library” on one of your code sets to make it available to all your projects."),
     h("h3", {}, "Ready-made"),
     h("div", { class: "persona-grid" }, readyMade),
-    newForm);
+    newForm,
+    importCard);
 }
 
 function codeSummary(code, codes) {

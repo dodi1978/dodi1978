@@ -37,6 +37,7 @@ export async function resultsTab(body, projectId, _overview, extra = []) {
   if (part === "measures") return measuresPage(body, projectId);
   if (part === "codes") return codesPage(body, projectId);
   if (part === "agreement") return agreementTab(body, projectId, extra[1]);
+  if (part === "export") return exportPage(body, projectId);
   return findPage(body, projectId);
 }
 
@@ -323,4 +324,76 @@ async function findPage(body, projectId) {
   fill(body, subtabs(projectId, "find"), form,
     h("p", {}, h("strong", {}, plural(data.total, "result")), ` ${what}${kind ? ` in ${TYPE_LABEL[kind]?.toLowerCase()}` : ""}${data.limited ? " (showing the first 200)" : ""}.`),
     data.hits.length ? h("div", { class: "hit-list" }, hitCards) : h("div", { class: "card empty" }, "Nothing found."));
+}
+
+// ---------- export ----------
+
+async function exportPage(body, projectId) {
+  const params = query();
+  const [{ sets }, { questionnaires }, { personas }, { versions }, { runs }] = await Promise.all([
+    api("GET", `/api/projects/${projectId}/code-sets`),
+    api("GET", `/api/projects/${projectId}/questionnaires`),
+    api("GET", `/api/projects/${projectId}/personas`),
+    api("GET", `/api/projects/${projectId}/bot`),
+    api("GET", `/api/projects/${projectId}/runs`),
+  ]);
+  const filters = Object.fromEntries(["kind", "personaId", "versionId", "runId", "questionnaireId"].map((k) => [k, params.get(k) ?? ""]));
+  const nav = (changes) => go(projectId, "export", new URLSearchParams(Object.entries({ ...filters, ...changes })));
+  const qs = (extra = {}) => new URLSearchParams(Object.entries({ ...filters, ...extra }).filter(([, v]) => v)).toString();
+  const link = (path, extra, label, cls = "button") => h("a", { class: cls, href: `${path}${qs(extra) ? `?${qs(extra)}` : ""}`, download: "" }, label);
+  const filterSel = (key, label, options) => field(`ex-${key}`, label, select(`ex-${key}`, [["", "All"], ...options], filters[key], (v) => nav({ [key]: v })));
+
+  const level = h("select", { id: "ex-level" },
+    [["conversations", "Conversations (one row each)"], ["messages", "Messages (one row each)"], ["codes", "Codes applied (one row per code)"], ["questionnaire", "Questionnaire answers"], ["codebook", "Codebook"]].map(([v, l]) => h("option", { value: v }, l)));
+  const csvLink = h("a", { class: "button", download: "" }, "Download CSV");
+  const setCsv = () => { csvLink.href = `/api/projects/${projectId}/export?${qs({ format: "csv", level: level.value })}`; };
+  level.addEventListener("change", setCsv);
+  setCsv();
+
+  const setRows = sets.map((s) => h("tr", {},
+    h("td", {}, h("strong", {}, s.name), h("div", { class: "small muted" }, `${plural(s.codes.length, "code")}`)),
+    h("td", {}, h("div", { class: "row export-links" },
+      link(`/api/code-sets/${s.id}/export`, { format: "workbench", kind: "", personaId: "", versionId: "", runId: "", questionnaireId: "" }, "Workbench file (.json)", "link-button"),
+      link(`/api/code-sets/${s.id}/export`, { format: "qdc", kind: "", personaId: "", versionId: "", runId: "", questionnaireId: "" }, "REFI-QDA codebook (.qdc)", "link-button"),
+      link(`/api/code-sets/${s.id}/export`, { format: "xlsx", kind: "", personaId: "", versionId: "", runId: "", questionnaireId: "" }, "Spreadsheet (.xlsx)", "link-button")))));
+
+  fill(body, subtabs(projectId, "export"),
+    h("div", { class: "card" },
+      h("h2", { style: "margin-top:0" }, "Which interactions"),
+      h("div", { class: "grid-4 filters" },
+        filterSel("kind", "Type", TYPES.slice(1)),
+        filterSel("personaId", "Persona", personas.map((p) => [p.id, p.name])),
+        filterSel("versionId", "Bot version", versions.map((v) => [v.id, `v${v.versionNo}${v.label ? ` – ${v.label}` : ""}`])),
+        filterSel("runId", "Run", runs.map((r) => [r.id, r.label]))),
+      h("div", { class: "grid-4" }, filterSel("questionnaireId", "Questionnaire answered", questionnaires.map((q) => [q.id, q.title]))),
+      h("p", { class: "small muted" }, "The filters apply to the spreadsheets and the NVivo package. Code sets are exported whole.")),
+    h("div", { class: "card" },
+      h("h2", { style: "margin-top:0" }, "Spreadsheets: Excel or CSV"),
+      h("p", { class: "muted" }, "The Excel workbook has a sheet for each level, ready for SPSS, R, Stata or Excel:"),
+      h("ul", { class: "small export-list" },
+        h("li", {}, h("strong", {}, "Conversations: "), "one row per conversation: type, persona, bot version, run, scenario, how it ended, message counts, satisfaction, perceived rapport, questionnaire scores, and your and the AI's codes for whole conversations."),
+        h("li", {}, h("strong", {}, "Messages: "), "one row per message: speaker, text, no-answer replies, response time, and your and the AI's codes for that message, as columns."),
+        h("li", {}, h("strong", {}, "Codes: "), "one row per code applied: value (with superior categories), coder, your note or the AI's reason, highlighted passages, code version."),
+        h("li", {}, h("strong", {}, "Questionnaires: "), "a sheet per questionnaire, one row per conversation and one column per question, with the scores."),
+        h("li", {}, h("strong", {}, "Codebook "), "and an ", h("strong", {}, "About"), " sheet explaining the columns.")),
+      h("div", { class: "row export-links" }, link(`/api/projects/${projectId}/export`, { format: "xlsx" }, "Download Excel workbook", "button primary")),
+      h("div", { class: "row export-links", style: "margin-top:0.8rem" },
+        h("label", { for: "ex-level", class: "small" }, "Or one sheet as CSV:"), level, csvLink)),
+    h("div", { class: "card" },
+      h("h2", { style: "margin-top:0" }, "NVivo package"),
+      h("p", { class: "muted" }, "A zip file to bring the conversations into NVivo (or another qualitative analysis program):"),
+      h("ul", { class: "small export-list" },
+        h("li", {}, "one text document per conversation, each turn a paragraph starting with “User:” or “Chatbot:” (so NVivo can autocode by speaker);"),
+        h("li", {}, "a classification sheet with each conversation's attributes (type, persona, bot version, outcome, satisfaction, scores…), matched to the documents by name;"),
+        h("li", {}, "your code sets as a codebook in the REFI-QDA standard (codebook.qdc), which NVivo, ATLAS.ti and MAXQDA can import, with superior and subordinate categories;"),
+        h("li", {}, "a step-by-step guide (GUIDE.txt).")),
+      h("p", { class: "small muted" }, "The coding done in the Workbench cannot be imported into NVivo; it is in the Excel workbook (Codes sheet)."),
+      h("div", { class: "row export-links" }, link(`/api/projects/${projectId}/export/nvivo`, {}, "Download NVivo package (.zip)", "button primary"))),
+    h("div", { class: "card" },
+      h("h2", { style: "margin-top:0" }, "Code sets"),
+      h("p", { class: "muted" }, "Share a codebook: the Workbench file can be imported into another project or by a colleague (Coding → Codebook → Import a code set file); the REFI-QDA codebook opens in NVivo, ATLAS.ti and MAXQDA; the spreadsheet is a readable codebook, e.g. for an appendix."),
+      sets.length
+        ? h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, setRows)))
+        : h("p", { class: "small muted" }, "No code sets in this project yet.")),
+    h("p", { class: "small muted" }, "Very large projects may be too big to export in one go (the server sends at most about 6 MB); use the filters to export in parts."));
 }
