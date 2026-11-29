@@ -1,7 +1,7 @@
 // Stage 2 pages: personas, and creating and browsing interactions.
 
 import { formatValue } from "./coding.js";
-import { state, h, api, toast, fail, when, plural, fill, busy, confirmDialog, showDialog, messageView } from "./ui.js";
+import { state, h, api, toast, fail, when, plural, fill, busy, confirmDialog, showDialog, messageView, exportMenu } from "./ui.js";
 import { renderMarkdown } from "./markdown.js";
 
 const SOURCE_LABELS = { simulated: "simulated", "hand-written": "hand-written", imported: "imported", real: "real user" };
@@ -506,7 +506,12 @@ export async function personasTab(body, projectId, _overview, extra = []) {
 
   if (part === "created") {
     fill(body, subtabs,
-      h("div", { class: "row", style: "margin-bottom:0.8rem" }, h("h2", { style: "margin:0" }, `Created personas (${personas.length})`)),
+      h("div", { class: "row", style: "margin-bottom:0.8rem" }, h("h2", { style: "margin:0" }, `Created personas (${personas.length})`), h("span", { class: "spacer" }),
+        exportMenu([
+          ["Personas and rapport framework (Excel)", `/api/projects/${projectId}/export/setup?part=personas`],
+          ["Personas (CSV)", `/api/projects/${projectId}/export/setup?part=personas&format=csv`],
+          ["Personas and framework (JSON)", `/api/projects/${projectId}/export/setup?part=personas&format=json`],
+        ])),
       personas.length
         ? h("div", { class: "persona-grid" }, cards)
         : h("div", { class: "card empty" }, h("p", {}, "No personas yet."), h("p", { class: "small" }, "Write one under Generate manually, add the starter set, generate some from a brief, or import a spreadsheet.")));
@@ -905,7 +910,19 @@ export async function interactionsTab(body, projectId, _overview, extra = []) {
       TYPES.slice(1).map(([k, l]) => chip(k, l, counts[k], `kind-${k}`))));
 
   const listCard = h("div", { class: "card" },
-    h("div", { class: "row" }, h("h2", { style: "margin:0" }, `Interactions (${conversations.length})`), h("span", { class: "spacer" }), query.toString() ? h("a", { href: `#/p/${projectId}/interactions` }, "Clear filters") : null),
+    h("div", { class: "row" }, h("h2", { style: "margin:0" }, `Interactions (${conversations.length})`), h("span", { class: "spacer" }), query.toString() ? h("a", { href: `#/p/${projectId}/interactions` }, "Clear filters") : null,
+      (() => {
+        // These interactions, with the filters chosen above.
+        const f = new URLSearchParams([...query].filter(([k]) => ["kind", "personaId", "runId", "versionId", "questionnaireId", "scenario"].includes(k)));
+        const w = (extra) => `?${new URLSearchParams([...f, ...Object.entries(extra)])}`.replace(/\?$/, "");
+        return exportMenu([
+          ["Excel workbook (all sheets)", `/api/projects/${projectId}/export${w({ format: "xlsx" })}`, query.toString() ? "These interactions (with the filters)" : "All interactions"],
+          ["Conversations (CSV)", `/api/projects/${projectId}/export${w({ format: "csv", level: "conversations" })}`],
+          ["Messages (CSV)", `/api/projects/${projectId}/export${w({ format: "csv", level: "messages" })}`],
+          ["Codes applied (CSV)", `/api/projects/${projectId}/export${w({ format: "csv", level: "codes" })}`],
+          ["NVivo package (.zip)", `/api/projects/${projectId}/export/nvivo${w({})}`],
+        ]);
+      })()),
     summary,
     filters,
     conversations.length
@@ -1129,6 +1146,10 @@ async function conversationDetail(body, projectId, conversationId) {
       h("div", { class: "row" }, h("h2", { style: "margin:0" }, c.title || "(untitled)"), h("span", { class: "spacer" }),
         meta.kind === "live" ? h("a", { class: "button", href: `#/p/${projectId}/chat/test/${c.id}` }, "Continue in Test chat") : null,
         messages.length ? h("a", { class: "button", href: `#/p/${projectId}/interactions/${c.id}/script` }, "Table read") : null,
+        exportMenu([
+          ["Transcript (.txt)", `/api/conversations/${c.id}/export?format=txt`],
+          ["Excel", `/api/conversations/${c.id}/export`, "Messages, codes, passages given to the bot, questionnaire answers"],
+        ]),
         h("button", { class: "link-button danger", onclick: async () => {
           if (!(await confirmDialog("Delete this conversation?"))) return;
           try {

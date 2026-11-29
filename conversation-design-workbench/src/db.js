@@ -197,6 +197,18 @@ const SCHEMA = [
      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
    )`,
   `CREATE INDEX IF NOT EXISTS questionnaires_project_idx ON questionnaires(project_id)`,
+  // Stage 6: a record of every export (what, when, how big), for the export history.
+  `CREATE TABLE IF NOT EXISTS export_log (
+     id TEXT PRIMARY KEY,
+     project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+     label TEXT NOT NULL,
+     path TEXT NOT NULL,
+     file_name TEXT NOT NULL,
+     bytes INTEGER NOT NULL DEFAULT 0,
+     details TEXT NOT NULL DEFAULT '',
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS export_log_project_idx ON export_log(project_id, created_at)`,
   // Your own code sets saved to the library, for use in any project. A copy: it stays
   // when the project it came from is deleted.
   `CREATE TABLE IF NOT EXISTS library_sets (

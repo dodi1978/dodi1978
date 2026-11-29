@@ -115,5 +115,9 @@ export async function makeApp(overrides = {}) {
     cookie = res.headers.get("set-cookie").split(";")[0];
     return res;
   }
-  return { app, db, claude, embedder, call, login };
+  // The raw response, for downloads (files rather than JSON).
+  async function raw(path) {
+    return app.handle(new Request(`http://test${path}`, { headers: cookie ? { cookie } : {} }));
+  }
+  return { app, db, claude, embedder, call, login, raw };
 }

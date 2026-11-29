@@ -2,7 +2,7 @@
 // questions. Questions are single items from the standard questionnaires (the item bank:
 // BUS-11, SUS, UMUX-LITE) or your own (rating scale, multiple choice, yes/no, open).
 
-import { h, api, toast, fail, fill, busy, confirmDialog, plural, when } from "./ui.js";
+import { h, api, toast, fail, fill, busy, confirmDialog, plural, when, exportMenu } from "./ui.js";
 
 const SCALE_PRESETS = [
   ["1-5-agree", "1–5, strongly disagree … strongly agree", { min: 1, max: 5, low: "Strongly disagree", high: "Strongly agree" }],
@@ -80,6 +80,12 @@ async function listPage(body, projectId) {
           ? h("button", { onclick: () => setChatQuestionnaire(null) }, "Stop using after the chat")
           : h("button", { disabled: !q.questions.length, title: q.questions.length ? "" : "Add questions first", onclick: () => setChatQuestionnaire(q.id) }, "Use after the real-user chat"),
         h("span", { class: "spacer" }),
+        exportMenu([
+          ["Questions (Excel)", `/api/questionnaires/${q.id}/export`],
+          ["Questions (CSV)", `/api/questionnaires/${q.id}/export?format=csv`],
+          q.answered ? ["Answers (Excel)", `/api/questionnaires/${q.id}/export?part=answers`, `${plural(q.answered, "conversation")}`] : null,
+          q.answered ? ["Answers (CSV)", `/api/questionnaires/${q.id}/export?part=answers&format=csv`] : null,
+        ]),
         h("button", { class: "link-button", onclick: async () => {
           try {
             const r = await api("POST", `/api/questionnaires/${q.id}/duplicate`);
@@ -306,7 +312,13 @@ async function editorPage(body, projectId, qid) {
       } }, l)));
 
   fill(body,
-    h("p", {}, h("a", { href: `#/p/${projectId}/questionnaires` }, "← All questionnaires")),
+    h("div", { class: "row" }, h("a", { href: `#/p/${projectId}/questionnaires` }, "← All questionnaires"), h("span", { class: "spacer" }),
+      exportMenu([
+        ["Questions (Excel)", `/api/questionnaires/${qid}/export`, "As last saved"],
+        ["Questions (CSV)", `/api/questionnaires/${qid}/export?format=csv`],
+        q.answered ? ["Answers (Excel)", `/api/questionnaires/${qid}/export?part=answers`] : null,
+        q.answered ? ["Answers (CSV)", `/api/questionnaires/${qid}/export?part=answers&format=csv`] : null,
+      ])),
     h("div", { class: "card" },
       h("div", { class: "grid-2" },
         h("div", { class: "field" }, h("label", { for: "qe-title" }, "Title"), title),

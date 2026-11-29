@@ -1,6 +1,6 @@
 // Stage 4 pages: standard measures, coded results compared across groups, and Find & read.
 
-import { h, api, fail, plural, fill, when } from "./ui.js";
+import { h, api, fail, plural, fill, when, exportMenu } from "./ui.js";
 import { formatValue, markText, agreementTab, noCodingYet, RESULTS_PARTS } from "./coding.js";
 
 const PARTS = RESULTS_PARTS;
@@ -29,6 +29,11 @@ function subtabs(projectId, current) {
 }
 
 export async function resultsTab(body, projectId, _overview, extra = []) {
+  // Results → Export moved to its own tab.
+  if (extra[0] === "export") {
+    location.replace(`#/p/${projectId}/exports`);
+    return;
+  }
   const part = PARTS.find(([k]) => k === extra[0])?.[0];
   if (!part) {
     location.replace(`#/p/${projectId}/results/measures`);
@@ -90,7 +95,12 @@ async function measuresPage(body, projectId) {
     h("dd", {}, m.definition, m.source ? h("span", { class: "muted" }, ` Source: ${m.source}.`) : null),
   ]);
 
+  const mq = new URLSearchParams([["by", by], ["kind", kind], ["judged", judgedBy === "human" ? "" : judgedBy], ["questionnaire", data.questionnaireId ?? ""]].filter(([, v]) => v));
   fill(body, subtabs(projectId, "measures"),
+    h("div", { class: "row export-bar" }, h("span", { class: "spacer" }), exportMenu([
+      ["Measures as shown (Excel)", `/api/projects/${projectId}/results/measures/export?${mq}`, "With the definitions"],
+      ["Measures as shown (CSV)", `/api/projects/${projectId}/results/measures/export?${mq}&format=csv`],
+    ])),
     h("div", { class: "card" },
       h("div", { class: "grid-2" },
         field("rm-by", "Compare by", select("rm-by", GROUPINGS, by, (v) => nav({ by: v }))),
@@ -178,7 +188,13 @@ async function codesPage(body, projectId) {
     ? `${data.unitsInScope} ${unitWord} · you have coded ${coded("human")} · the AI has coded ${coded("ai")}`
     : `${data.unitsInScope} ${unitWord} · ${groups[0]?.coded ?? 0} coded`;
   const anyCoded = groups.some((g) => g.coded);
+  const cq = new URLSearchParams([["level", level], ["by", by], ["coder", coder], ["kind", kind]].filter(([, v]) => v));
   fill(body, subtabs(projectId, "codes"),
+    h("div", { class: "row export-bar" }, h("span", { class: "spacer" }), exportMenu([
+      [`Coded results as shown (Excel)`, `/api/code-sets/${set.id}/by-group/export?${cq}`, set.name],
+      [`Coded results as shown (CSV)`, `/api/code-sets/${set.id}/by-group/export?${cq}&format=csv`],
+      ["All coding of this set (Excel)", `/api/projects/${projectId}/export${kind ? `?kind=${kind}` : ""}`, "The full data workbook"],
+    ])),
     h("div", { class: "card" },
       h("div", { class: "grid-2" },
         field("rc-set", "Code set", select("rc-set", sets.map((s) => [s.id, s.name]), set.id, (v) => nav({ set: v, level: "" }))),
@@ -320,7 +336,12 @@ async function findPage(body, projectId) {
       codeBlocks.length ? hitCodes(codeBlocks, code) : h("p", { class: "small muted" }, "Not coded."));
   });
   const what = [text && `containing “${text}”`, code && `coded ${code.name}${value ? `: ${formatValue({ ...code, type: code.type === "multi" ? "category" : code.type }, code.type === "yes_no" ? value === "true" : value)}` : ""}${coder ? ` by ${coder === "ai" ? "the AI" : "you"}` : ""}`].filter(Boolean).join(", ");
+  const fq = new URLSearchParams([["q", text], ["setId", set?.id ?? ""], ["code", code?.key ?? ""], ["value", value], ["coder", coder], ["kind", kind]].filter(([, v]) => v));
   fill(body, subtabs(projectId, "find"), form,
+    h("div", { class: "row export-bar" }, h("span", { class: "spacer" }), exportMenu([
+      ["These results (Excel)", `/api/projects/${projectId}/find/export?${fq}`],
+      ["These results (CSV)", `/api/projects/${projectId}/find/export?${fq}&format=csv`],
+    ])),
     h("p", {}, h("strong", {}, plural(data.total, "result")), ` ${what}${kind ? ` in ${TYPE_LABEL[kind]?.toLowerCase()}` : ""}${data.limited ? " (showing the first 200)" : ""}.`),
     data.hits.length ? h("div", { class: "hit-list" }, hitCards) : h("div", { class: "card empty" }, "Nothing found."));
 }

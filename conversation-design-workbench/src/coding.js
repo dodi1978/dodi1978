@@ -6,6 +6,7 @@ import { agreementFor, interpretKappa } from "./agreement.js";
 import { frameworkOf } from "./framework.js";
 import { GROUPINGS, groupOf, loadConversations, orderGroups } from "./results.js";
 import { modelInfo, claudeCost, DEFAULT_MODEL } from "./pricing.js";
+import { sendTables, slug, today, valueLabel } from "./exports.js";
 
 const NA = "__not_applicable__";
 const MAX_EXAMPLES = 8;
@@ -977,6 +978,92 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
     return { instructions: text.slice(0, 4000) };
   }
 
+  // ---------- exports of the results pages (as shown) ----------
+
+  const fmtLabel = (url) => (url.searchParams.get("format") === "csv" ? "CSV" : "Excel");
+
+  async function byGroupExport(ctx, params, body, url) {
+    const set = await loadSet(ctx.db, params.id);
+    const data = await byGroup(ctx, params, body, url);
+    const columns = [
+      { key: "code", header: "code", width: 26 }, { key: "category", header: "category", width: 30 }, { key: "superior", header: "superior category", width: 22 },
+      ...data.groups.flatMap((g) => [{ key: `c_${g.key}`, header: `${g.label}: count`, width: 10 }, { key: `p_${g.key}`, header: `${g.label}: %`, width: 8 }]),
+    ];
+    const rows = [];
+    for (const r of data.codes) {
+      rows.push({ code: r.name, category: "(units coded with this code)", ...Object.fromEntries(data.groups.map((g) => [`c_${g.key}`, r.coded[g.key] ?? 0])) });
+      for (const row of r.rows) {
+        rows.push({
+          code: r.name, category: row.label, superior: row.parent ? r.rows.find((x) => x.value === row.parent)?.label ?? "" : row.superior ? "(superior; total includes subordinates)" : "",
+          ...Object.fromEntries(data.groups.flatMap((g) => [[`c_${g.key}`, row.cells[g.key].count], [`p_${g.key}`, row.cells[g.key].share === null ? null : Math.round(row.cells[g.key].share * 1000) / 10]])),
+        });
+      }
+      if (r.means) rows.push({ code: r.name, category: "Mean", ...Object.fromEntries(data.groups.map((g) => [`c_${g.key}`, r.means[g.key] ?? null])) });
+    }
+    const coder = { human: "your coding", ai: "the AI's coding", both: "yours and the AI's side by side" }[data.coder];
+    return sendTables(ctx.db, set.project_id, url, `Results: Coded results, “${set.name}” (${fmtLabel(url)})`, `${slug(set.name)}-coded-results-${today()}`, [{ name: "Coded results", columns, rows }], `${coder}${data.by ? `; compared by ${GROUPINGS[data.by].toLowerCase()}` : ""}; ${UNIT_TYPES[data.level].toLowerCase()}`);
+  }
+
+  async function agreementExport(ctx, params, body, url) {
+    const { set, codes } = await loadLevel(ctx.db, params.id, levelParam(url));
+    const data = await agreement(ctx, params, body, url);
+    const byKey = Object.fromEntries(codes.map((c) => [c.key, c]));
+    const pct = (v) => (v === null || v === undefined ? null : Math.round(v * 1000) / 10);
+    const k = (v) => (v === null || v === undefined ? null : Math.round(v * 1000) / 1000);
+    const summary = {
+      name: "Agreement",
+      columns: [
+        { key: "code", header: "code", width: 30 }, { key: "level", header: "level", width: 22 }, { key: "n", header: "units", width: 8 },
+        { key: "agreement", header: "agreement %", width: 10 }, { key: "kappa", header: "Cohen's kappa", width: 10 }, { key: "label", header: "interpretation (Landis & Koch)", width: 22 },
+        { key: "kind", header: "kappa", width: 26 }, { key: "outdated", header: "coded with an older version (not counted)", width: 14 }, { key: "disagreements", header: "disagreements", width: 10 },
+      ],
+      rows: data.codes.flatMap((r) => [
+        { code: r.name, level: "codes", n: r.n, agreement: pct(r.percentAgreement), kappa: k(r.kappa), label: r.interpretation ?? "", kind: r.type === "scale" ? "weighted (quadratic)" : r.type === "multi" ? "mean over categories" : "unweighted", outdated: r.outdated || null, disagreements: r.disagreements.length },
+        ...(r.superior ? [{ code: r.name, level: `superior categories (${r.superior.categories.join(" / ")})`, n: r.superior.n, agreement: pct(r.superior.percentAgreement), kappa: k(r.superior.kappa), label: r.superior.interpretation ?? "" }] : []),
+        ...(r.perOption ?? []).filter((o) => o.used).map((o) => ({ code: r.name, level: `category: ${o.label}`, n: r.n, agreement: pct(o.percentAgreement), kappa: k(o.kappa), label: interpretKappa(o.kappa) ?? "" })),
+      ]),
+    };
+    const disagreements = {
+      name: "Disagreements",
+      columns: [
+        { key: "code", header: "code", width: 26 }, { key: "text", header: "unit text", width: 60 }, { key: "you", header: "you", width: 30 }, { key: "ai", header: "AI", width: 30 },
+        { key: "reason", header: "AI's reason", width: 50 }, { key: "note", header: "your note", width: 40 }, { key: "conversation_id", header: "conversation_id", width: 38 }, { key: "unit_id", header: "unit_id", width: 38 },
+      ],
+      rows: data.codes.flatMap((r) => r.disagreements.map((d) => ({
+        code: r.name, text: d.text, you: valueLabel(byKey[r.key], d.human) || "(not applicable)", ai: valueLabel(byKey[r.key], d.ai) || "(not applicable)",
+        reason: d.explanation, note: d.humanNote, conversation_id: d.conversationId, unit_id: d.unitId,
+      }))),
+    };
+    return sendTables(ctx.db, set.project_id, url, `Results: Agreement, “${set.name}” (${fmtLabel(url)})`, `${slug(set.name)}-agreement-${today()}`, [summary, disagreements], `${data.unitsCodedByBoth} units coded by both`);
+  }
+
+  async function findExport(ctx, params, body, url) {
+    const data = await find(ctx, params, body, url);
+    const setsById = Object.fromEntries(data.sets.map((s) => [s.id, s]));
+    const columns = [
+      { key: "conversation", header: "conversation", width: 26 }, { key: "type", header: "type", width: 14 }, { key: "persona", header: "persona", width: 18 }, { key: "bot_version", header: "bot version", width: 8 },
+      { key: "speaker", header: "speaker", width: 10 }, { key: "previous", header: "message before", width: 40 }, { key: "text", header: "text", width: 60 },
+      { key: "codes", header: "codes (coder: value)", width: 60 }, { key: "notes", header: "notes, reasons and highlights", width: 60 },
+      { key: "conversation_id", header: "conversation_id", width: 38 }, { key: "unit_id", header: "unit_id", width: 38 },
+    ];
+    const rows = data.hits.map((hit) => {
+      const items = hit.codes.map((a) => {
+        const code = setsById[a.setId]?.codes.find((c) => c.key === a.codeKey);
+        return { code, a };
+      }).filter((x) => x.code);
+      return {
+        conversation: hit.conversation.title, type: hit.conversation.kind, persona: hit.conversation.personaName ?? "", bot_version: hit.conversation.versionNo ?? null,
+        speaker: hit.unitType === "conversation" ? "whole conversation" : hit.role === "user" ? "user" : "bot", previous: hit.previous?.text ?? "", text: hit.unitType === "conversation" ? "" : hit.text,
+        codes: items.map(({ code, a }) => `${code.name} (${a.coder === "ai" ? "AI" : "you"}): ${valueLabel(code, a.value)}`).join("; "),
+        notes: items.flatMap(({ code, a }) => [a.note ? `${code.name} (${a.coder === "ai" ? "AI's reason" : "your note"}): ${a.note}` : "", ...(a.highlights ?? []).map((x) => `${code.name} (highlighted): “${x.text}”`)]).filter(Boolean).join("; "),
+        conversation_id: hit.conversationId, unit_id: hit.unitId,
+      };
+    });
+    const q = url.searchParams;
+    const what = [q.get("q") ? `containing “${q.get("q")}”` : "", q.get("code") ? `coded ${q.get("code")}${q.get("value") ? `: ${q.get("value")}` : ""}` : ""].filter(Boolean).join(", ");
+    return sendTables(ctx.db, params.id, url, `Results: Find & read (${fmtLabel(url)})`, `find-and-read-${today()}`, [{ name: "Find & read", columns, rows }], `${data.total} results${what ? ` ${what}` : ""}`);
+  }
+
   function ancestorsOf(options, value) {
     const out = [];
     let o = options.find((x) => x.value === value);
@@ -1011,7 +1098,9 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
   return [
     ["GET", "/api/code-sets/:id/frequencies", frequencies],
     ["GET", "/api/code-sets/:id/by-group", byGroup],
+    ["GET", "/api/code-sets/:id/by-group/export", byGroupExport],
     ["GET", "/api/projects/:id/find", find],
+    ["GET", "/api/projects/:id/find/export", findExport],
     ["POST", "/api/code-sets/:id/draft-instructions", draftInstructions],
     ["GET", "/api/conversations/:id/codes", conversationCodes],
     ["GET", "/api/projects/:id/code-sets", listSets],
@@ -1035,5 +1124,6 @@ export function codingRoutes({ HttpError, loadProject, requireText, logClaude })
     ["POST", "/api/code-sets/:id/units/:unitId/ai", aiCodeUnit],
     ["POST", "/api/code-sets/:id/estimate", estimate],
     ["GET", "/api/code-sets/:id/agreement", agreement],
+    ["GET", "/api/code-sets/:id/agreement/export", agreementExport],
   ];
 }

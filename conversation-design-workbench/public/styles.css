@@ -561,3 +561,19 @@ mark.hl { background: var(--accent-soft); color: inherit; border-bottom: 2px sol
 .qo-card.is-item { border-left: 3px solid var(--accent-soft); }
 .qo-head .badge { margin-left: 0.3rem; }
 @media (max-width: 900px) { .qe-layout { grid-template-columns: 1fr; } .qe-side { position: static; max-height: none; } }
+.export-links { gap: 0.6rem 1rem; flex-wrap: wrap; align-items: center; }
+.export-links select { width: auto; max-width: 100%; }
+.export-list li { margin: 0.25rem 0; }
+a.button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+
+/* Export menus and the Exports tab */
+.export-menu { position: relative; display: inline-block; }
+.export-menu > summary { list-style: none; cursor: pointer; white-space: nowrap; }
+.export-menu > summary::-webkit-details-marker { display: none; }
+.export-menu-list { position: absolute; right: 0; z-index: 20; min-width: 16rem; margin-top: 0.3rem; padding: 0.3rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); display: grid; }
+.export-menu-list a { display: grid; padding: 0.45rem 0.6rem; border-radius: 6px; text-decoration: none; color: var(--text); }
+.export-menu-list a:hover, .export-menu-list a:focus { background: var(--surface-2); outline: none; }
+.export-history td { vertical-align: top; }
+.export-gaps li { margin: 0.2rem 0; }
+@media (max-width: 600px) { .export-menu-list { left: 0; right: auto; min-width: 14rem; } }
+.export-bar { margin: -0.4rem 0 0.8rem; }
