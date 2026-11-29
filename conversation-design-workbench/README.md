@@ -34,7 +34,8 @@ A web app for conversation designers and researchers: build a RAG chatbot over y
 |---|---|
 | Overview | Project details, counts, API cost, recent activity |
 | Chatbot design | **RAG** (documents, indexing, try the search) and **System settings** (instructions, model, versions) |
-| Chat | **Real user chat** (the link for participants, its settings, and recent chats with real users) and **Test chat** (chat with the bot yourself) |
+| Chat | **Real user chat** (the link for participants, its settings including the questionnaire after the chat, and recent chats with real users) and **Test chat** (chat with the bot yourself) |
+| Questionnaires | Saved questionnaires (title, standard items from BUS-11, SUS and UMUX-LITE, your own questions) |
 | Create interactions | **Personas** (with its own sections: **Generate manually** – the persona form, with the rapport framework, editable from there; **Add starter set**; **Generate from brief**; **Import a spreadsheet**; **Created personas**), then the tools for creating interactions: **Simulate conversations**, **Test questions**, **Write a conversation**, **Import transcripts**; and the runs |
 | Interactions | Every interaction, simulated or real, labelled by type (real users set apart from those created in the workbench), with counts per type, filters and a page per conversation |
 | Coding | **Codebook** (code sets and their codes; library), **Code by hand**, **AI coding** |
@@ -42,15 +43,16 @@ A web app for conversation designers and researchers: build a RAG chatbot over y
 
 ## Questionnaires (Stage 5)
 
-- **Chat → Questionnaire**: choose the standard questionnaires and add your own questions, shown after the chat:
-  - **BUS-11** (chatBot Usability Scale; Borsci et al. 2023), 11 items, 1–5, scored overall as 0–100 ((mean − 1) / 4 × 100) and per factor (accessibility, quality of functions, conversation and information, privacy and security, time response; 1–5). The item wording is prefilled and editable: check it against the published scale before use.
-  - **SUS** (Brooke 1996), 10 items, 1–5, scored 0–100 (odd items − 1, 5 − even items, × 2.5).
-  - **UMUX-LITE** (Lewis, Utesch & Maher 2013), 2 items, 1–7, scored 0–100 ((item 1 + item 2 − 2) / 12 × 100); the older SUS-regression is not applied.
-  - **Your own questions**, added with a button per type and moved up/down or deleted: **rating scale** (from 0 or 1 to 2–10, with labels for the ends, or a common scale such as 1–5 strongly disagree … strongly agree), **multiple choice with one answer**, **multiple choice with several answers**, **yes/no**, and **open question** (free text).
-  - Every standard item can be reworded (e.g. “system” → “chatbot”) or **deleted and restored**. Deleted items are not shown or asked. BUS-11 is then scored on the remaining items and marked “adapted”; SUS and UMUX-LITE get no standard score, because their published scoring needs every item. The wording asked (and any items left out) is stored with each set of answers.
-- **Real users** see the questionnaire on the shared chat link after the satisfaction rating (or straight after the chat if there is no rating). Every question can be left out, and the whole questionnaire skipped; an instrument is only scored when all its items are answered.
-- **Simulated users** fill it in, in character, at the end of a simulation when “Simulated users fill in the questionnaire” is ticked (one more AI call per conversation).
-- **Results → Measures** has a Questionnaires section (scores, BUS-11 factors, your own questions as means or percentages), compared across the same groups; each conversation's page shows the answers and scores.
+- **Questionnaires tab**: any number of questionnaires per project, each saved under a **title**, with an introduction and an ordered list of questions. Create one empty or from whole standard questionnaires; edit, duplicate or delete it (answers already given are kept).
+- **Item bank**: add **single items** from the standard questionnaires, or all of them, to put together your own selection:
+  - **BUS-11** (chatBot Usability Scale; Borsci et al. 2023), 11 items, 1–5. The item wording is prefilled: check it against the published scale before use.
+  - **SUS** (Brooke 1996), 10 items, 1–5.
+  - **UMUX-LITE** (Lewis, Utesch & Maher 2013), 2 items, 1–7.
+  - Items can be reworded (e.g. “system” → “chatbot”), reordered and deleted, and mixed with your own questions.
+- **Your own questions**: rating scale (from 0 or 1 to 2–10, with end labels, or a common scale), multiple choice with one answer, multiple choice with several answers, yes/no, and open question.
+- **Standard scores** are calculated when the items they need are included: SUS (0–100: odd items − 1, 5 − even items, × 2.5) and UMUX-LITE (0–100: (item 1 + item 2 − 2) / 12 × 100; the older SUS regression is not applied) need every item; BUS-11 (0–100 from the mean, plus factor means 1–5) is scored on the items included, marked “adapted” when not all 11 are. The editor shows which scores your selection allows. Every item also gets its own mean under Results.
+- **Linking**: Chat → Real user chat chooses the questionnaire shown after the chat (after the satisfaction rating); Create interactions → Simulate conversations chooses the one simulated users fill in, in character; Interactions can be filtered by the questionnaire answered, and each conversation's page shows the answers with a link to the questionnaire; Results → Measures shows one questionnaire at a time (choose which), compared across groups.
+- Answers are stored with the questions as they were asked, so later edits do not change earlier records. A project's questionnaire from the first version of this stage is moved into the tab automatically, with its answers.
 
 ## Results (Stage 4)
 
@@ -127,10 +129,10 @@ TEST_DATABASE_URL=postgres://… node --test --test-concurrency=1 test/*.test.js
 | `src/framework.js` | The rapport framework (GAAFFE default) and persona rapport profiles |
 | `src/codebooks.js`, `src/coding.js`, `src/agreement.js` | The code library, coding (units, by hand, by AI) and agreement statistics |
 | `src/results.js` | Standard measures from the records, grouping for comparisons (find and coded results by group are in `src/coding.js`) |
-| `src/questionnaires.js` | BUS-11, SUS and UMUX-LITE with scoring, your own questions, and simulated users answering in character |
+| `src/questionnaires.js` | Saved questionnaires: the item bank (BUS-11, SUS, UMUX-LITE), own questions, scoring from the items included, and simulated users answering in character |
 | `src/importer.js` | Reading CSV, Excel and pasted transcripts, and persona spreadsheets |
 | `src/ai.js`, `src/embeddings.js` | Claude and Voyage AI clients |
 | `src/db.js` | Database connection and tables |
 | `netlify/functions/api.mjs` | Netlify wrapper around `src/app.js` |
 | `server.js` | Plain Node wrapper (local, Render) |
-| `public/` | The pages (plain HTML, CSS and JavaScript; no build step): `app.js` (stage 1 pages), `interactions.js` (personas and interactions), `coding.js` (coding), `results.js` (results), `questionnaire.js` (questionnaire setup), `chat.js` (the participant chat), `ui.js` (shared parts), `markdown.js` |
+| `public/` | The pages (plain HTML, CSS and JavaScript; no build step): `app.js` (stage 1 pages), `interactions.js` (personas and interactions), `coding.js` (coding), `results.js` (results), `questionnaire.js` (the Questionnaires tab), `chat.js` (the participant chat), `ui.js` (shared parts), `markdown.js` |

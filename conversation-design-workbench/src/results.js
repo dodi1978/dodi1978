@@ -1,4 +1,4 @@
-import { INSTRUMENTS, sanitiseQuestionnaire } from "./questionnaires.js";
+import { INSTRUMENTS, sanitiseQuestionnaire, scoringPlan, normaliseRecord } from "./questionnaires.js";
 
 // Stage 4: results. Standard measures calculated from the conversations' records (no
 // coding needed), grouping of conversations for comparisons, and search.
@@ -268,41 +268,43 @@ async function judgedValues(db, projectId, coder) {
   return out;
 }
 
-// Questionnaire measures: scores of complete instruments, and the researcher's own questions
-// (means for scales, % yes, % per option). Built from the project's current questionnaire,
-// plus any instrument answered earlier.
-function questionnaireMeasures(questionnaire, convs) {
-  const answered = convs.filter((c) => c.meta?.questionnaire);
-  const used = new Set([...questionnaire.instruments, ...answered.flatMap((c) => Object.keys(c.meta.questionnaire.scores ?? {}))]);
+// Questionnaire measures for one questionnaire: the standard scores its items allow, then
+// every question (a mean for rating scales and standard items, % yes, % per option).
+// convs: the conversations answered with this questionnaire.
+const recordOf = (c) => normaliseRecord(c.meta?.questionnaire);
+function questionnaireMeasures(doc, convs) {
   const out = [];
+  const plan = scoringPlan(doc.questions);
   const scored = (key, pick) => (cs) => {
-    const xs = cs.map((c) => pick(c.meta?.questionnaire?.scores?.[key])).filter((x) => typeof x === "number");
+    const xs = cs.map((c) => pick(recordOf(c)?.scores?.[key])).filter((x) => typeof x === "number");
     return { value: mean(xs), median: median(xs), n: xs.length };
   };
-  for (const key of Object.keys(INSTRUMENTS).filter((k) => used.has(k))) {
+  for (const [key, p] of Object.entries(plan)) {
+    if (!p.scored) continue;
     const def = INSTRUMENTS[key];
-    const gone = questionnaire.removed?.[key] ?? [];
-    const adaptedNote = gone.length ? (key === "bus11" ? ` Adapted: item${gone.length > 1 ? "s" : ""} ${gone.map((i) => i + 1).join(", ")} left out, so the score uses the remaining items.` : ` Item${gone.length > 1 ? "s" : ""} ${gone.map((i) => i + 1).join(", ")} left out: no standard score is given for answers without them.`) : "";
-    out.push({ key: `q_${key}`, name: `${def.name}: score (0–100)`, format: "number", definition: `Mean score of complete questionnaires (median in brackets). ${def.scoring}${adaptedNote}`, source: def.source, calc: scored(key, (s) => s?.score) });
+    const note = p.adapted ? ` Adapted: ${p.included.length} of the ${def.items.length} items are included (items ${p.included.map((i) => i + 1).join(", ")}), so the score uses those.` : "";
+    out.push({ key: `q_${key}`, name: `${def.name.split(" (")[0]} score (0–100)${p.adapted ? ", adapted" : ""}`, format: "number", definition: `Mean score of the questionnaires where every included item was answered (median in brackets). ${def.scoring}${note}`, source: def.source, calc: scored(key, (s) => s?.score) });
     if (key === "bus11") {
-      for (const f of def.factors) {
-        out.push({ key: `q_bus11_${f.key}`, name: `BUS-11: ${f.name} (1–5)`, format: "number", definition: `Mean of the factor's item${f.items.length > 1 ? "s" : ""} (items ${f.items.map((i) => i + 1).join(", ")}), 1–5.`, source: def.source, calc: scored(key, (s) => s?.factors?.[f.key]) });
+      for (const f of def.factors.filter((f) => f.items.some((i) => p.included.includes(i)))) {
+        out.push({ key: `q_bus11_${f.key}`, name: `BUS-11: ${f.name} (1–5)`, format: "number", definition: `Mean of the factor's items included (items ${f.items.filter((i) => p.included.includes(i)).map((i) => i + 1).join(", ")}), 1–5.`, source: def.source, calc: scored(key, (s) => s?.factors?.[f.key]) });
       }
     }
   }
-  for (const q of questionnaire.own) {
-    const vals = (cs) => cs.map((c) => c.meta?.questionnaire?.answers?.own?.[q.id]).filter((v) => v !== undefined && v !== null);
-    if (q.type === "text") {
-      out.push({ key: `q_own_${q.id}`, name: `${q.text} (answered)`, format: "percent", definition: "Free-text answers given, out of the questionnaires returned. Read them on each conversation's page.", calc: (cs) => { const r = cs.filter((c) => c.meta?.questionnaire); return share(r.filter((c) => c.meta.questionnaire.answers?.own?.[q.id]).length, r.length); } });
+  for (const q of doc.questions) {
+    const vals = (cs) => cs.map((c) => recordOf(c)?.answers?.[q.id]).filter((v) => v !== undefined && v !== null);
+    if (q.kind === "item") {
+      const def = INSTRUMENTS[q.source];
+      out.push({ key: `q_${q.id}`, name: `${q.text} (${def.name.split(" (")[0]} item ${q.index + 1}, 1–${def.points})`, format: "number", definition: `Mean answer to this item (median in brackets), 1 = ${def.anchors[0].toLowerCase()}, ${def.points} = ${def.anchors[1].toLowerCase()}.`, source: def.source, calc: (cs) => { const v = vals(cs).map(Number); return { value: mean(v), median: median(v), n: v.length }; } });
+    } else if (q.type === "text") {
+      out.push({ key: `q_${q.id}`, name: `${q.text} (answered)`, format: "percent", definition: "Open answers given, out of the questionnaires returned. Read them on each conversation's page.", calc: (cs) => share(cs.filter((c) => recordOf(c)?.answers?.[q.id]).length, cs.length) });
     } else if (q.type === "yes_no") {
-      out.push({ key: `q_own_${q.id}`, name: `${q.text} (yes)`, format: "percent", definition: "Answers Yes, out of those who answered.", calc: (cs) => { const v = vals(cs); return share(v.filter((x) => x === true).length, v.length); } });
+      out.push({ key: `q_${q.id}`, name: `${q.text} (yes)`, format: "percent", definition: "Answers Yes, out of those who answered.", calc: (cs) => { const v = vals(cs); return share(v.filter((x) => x === true).length, v.length); } });
     } else if (q.type === "choice" || q.type === "multi") {
       for (const [i, o] of q.options.entries()) {
-        out.push({ key: `q_own_${q.id}_${i}`, name: `${q.text} – ${o}`, format: "percent", definition: q.type === "multi" ? "Ticked this option, out of those who answered (several options could be ticked, so these can add up to more than 100%)." : "Chose this option, out of those who answered.", calc: (cs) => { const v = vals(cs); return share(v.filter((x) => (Array.isArray(x) ? x.includes(o) : x === o)).length, v.length); } });
+        out.push({ key: `q_${q.id}_${i}`, name: `${q.text} – ${o}`, format: "percent", definition: q.type === "multi" ? "Ticked this option, out of those who answered (several options could be ticked, so these can add up to more than 100%)." : "Chose this option, out of those who answered.", calc: (cs) => { const v = vals(cs); return share(v.filter((x) => (Array.isArray(x) ? x.includes(o) : x === o)).length, v.length); } });
       }
     } else {
-      const range = `${q.min ?? 1}–${q.max ?? 5}`;
-      out.push({ key: `q_own_${q.id}`, name: `${q.text} (${range})`, format: "number", definition: `Mean rating (median in brackets), out of those who answered${q.low || q.high ? `; ${q.min} = ${q.low || "lowest"}, ${q.max} = ${q.high || "highest"}` : ""}.`, calc: (cs) => { const v = vals(cs).map(Number); return { value: mean(v), median: median(v), n: v.length }; } });
+      out.push({ key: `q_${q.id}`, name: `${q.text} (${q.min}–${q.max})`, format: "number", definition: `Mean rating (median in brackets), out of those who answered${q.low || q.high ? `; ${q.min} = ${q.low || "lowest"}, ${q.max} = ${q.high || "highest"}` : ""}.`, calc: (cs) => { const v = vals(cs).map(Number); return { value: mean(v), median: median(v), n: v.length }; } });
     }
   }
   return out;
@@ -333,7 +335,7 @@ export function orderGroups(groups) {
   });
 }
 
-export function resultsRoutes({ HttpError, loadProject }) {
+export function resultsRoutes({ HttpError, loadProject, ensureQuestionnaires }) {
   async function measures({ db }, { id }, _body, url) {
     await loadProject(db, id);
     const q = url?.searchParams ?? new URLSearchParams();
@@ -358,9 +360,25 @@ export function resultsRoutes({ HttpError, loadProject }) {
     const judgedBy = q.get("judged") === "ai" ? "ai" : "human";
     const convById = Object.fromEntries(convs.map((c) => [c.id, c]));
     const judged = (await judgedValues(db, id, judgedBy)).filter((v) => convById[v.conversationId]);
-    const project = await loadProject(db, id);
-    const qMeasures = questionnaireMeasures(sanitiseQuestionnaire(project.questionnaire ?? {}), convs);
-    const convsIn = (groupKey) => (groupKey === "all" ? convs : convs.filter((c) => groupOf(c, by).key === groupKey));
+    // Questionnaires: the saved ones, plus any deleted one that still has answers (from the
+    // questions stored with them). One is shown at a time.
+    let project = await loadProject(db, id);
+    if (await ensureQuestionnaires(db, project)) project = await loadProject(db, id);
+    const saved = (await db.query("SELECT * FROM questionnaires WHERE project_id = $1 ORDER BY created_at", [id])).map((r) => ({ id: r.id, doc: sanitiseQuestionnaire(r.data) }));
+    const answeredWith = (qid) => convs.filter((c) => recordOf(c)?.questionnaireId === qid);
+    const options = saved.map((x) => ({ id: x.id, title: x.doc.title, answered: answeredWith(x.id).length, deleted: false }));
+    for (const c of convs) {
+      const r = recordOf(c);
+      if (r?.questionnaireId && !options.some((o) => o.id === r.questionnaireId)) options.push({ id: r.questionnaireId, title: r.title, answered: answeredWith(r.questionnaireId).length, deleted: true, doc: { title: r.title, questions: r.questions } });
+    }
+    const linked = project.share?.questionnaireId;
+    const chosenId = options.some((o) => o.id === q.get("questionnaire")) ? q.get("questionnaire")
+      : options.find((o) => o.answered && o.id === linked)?.id ?? options.find((o) => o.answered)?.id ?? options[0]?.id ?? null;
+    const chosen = options.find((o) => o.id === chosenId);
+    const chosenDoc = chosen ? (saved.find((x) => x.id === chosenId)?.doc ?? chosen.doc) : null;
+    const qConvs = chosen ? answeredWith(chosenId) : [];
+    const qMeasures = chosenDoc ? questionnaireMeasures(chosenDoc, qConvs) : [];
+    const convsIn = (groupKey) => (groupKey === "all" ? qConvs : qConvs.filter((c) => groupOf(c, by).key === groupKey));
     const judgedIn = (groupKey, code) => judged.filter((v) => v.code === code && (groupKey === "all" || groupOf(convById[v.conversationId], by).key === groupKey)).map((v) => v.value);
     const round = (v) => (v === null || v === undefined ? null : Math.round(v * 1000) / 1000);
     const calc = (m, fs) => {
@@ -371,7 +389,9 @@ export function resultsRoutes({ HttpError, loadProject }) {
       by,
       judgedBy,
       judgedCoded: judged.length,
-      questionnairesReturned: convs.filter((c) => c.meta?.questionnaire).length,
+      questionnairesReturned: qConvs.length,
+      questionnaires: options.map(({ doc: _d, ...o }) => o),
+      questionnaireId: chosenId,
       groupings: GROUPINGS,
       kinds: KIND_LABELS,
       groups: [{ key: "all", label: by ? "All" : "All interactions", n: all.length }, ...ordered.map(({ facts: _f, ...g }) => g)],

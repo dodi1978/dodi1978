@@ -14,7 +14,7 @@ import { parseImport, personasFromRows, readTableFile } from "./importer.js";
 import { GAAFFE, frameworkOf, sanitiseFramework } from "./framework.js";
 import { codingRoutes } from "./coding.js";
 import { resultsRoutes } from "./results.js";
-import { INSTRUMENTS, OWN_TYPES, DEFAULT_QUESTIONNAIRE, sanitiseQuestionnaire, questionnaireForm, recordAnswers, answerInCharacter } from "./questionnaires.js";
+import { INSTRUMENTS, OWN_TYPES, sanitiseQuestionnaire, questionnaireForm, recordAnswers, answerInCharacter, instrumentQuestions, scoringPlan, fromOldSettings, normaliseRecord } from "./questionnaires.js";
 
 const COOKIE = "cdw_session";
 const EMBED_BATCH = 48;
@@ -101,8 +101,12 @@ function routes() {
     ["PUT", "/api/projects/:id/share", saveShare],
     ["POST", "/api/projects/:id/share/new-link", newShareLink],
     ["GET", "/api/projects/:id/framework", getFramework],
-    ["GET", "/api/projects/:id/questionnaire", getQuestionnaire],
-    ["PUT", "/api/projects/:id/questionnaire", putQuestionnaire],
+    ["GET", "/api/projects/:id/questionnaires", listQuestionnaires],
+    ["POST", "/api/projects/:id/questionnaires", createQuestionnaire],
+    ["GET", "/api/questionnaires/:id", getQuestionnaire],
+    ["PUT", "/api/questionnaires/:id", putQuestionnaire],
+    ["DELETE", "/api/questionnaires/:id", deleteQuestionnaire],
+    ["POST", "/api/questionnaires/:id/duplicate", duplicateQuestionnaire],
     ["PUT", "/api/projects/:id/framework", saveFramework],
     ["POST", "/api/projects/:id/personas/import", importPersonas],
     ["GET", "/api/projects/:id/runs", listRuns],
@@ -112,7 +116,7 @@ function routes() {
     ["POST", "/api/projects/:id/questions/generate", generateQuestionsRoute],
     ["POST", "/api/projects/:id/conversations/written", createWrittenConversation],
     ["POST", "/api/projects/:id/import", importConversations],
-  ].concat(codingRoutes({ HttpError, loadProject, requireText, logClaude }), resultsRoutes({ HttpError, loadProject })).map(([method, pattern, handler]) => {
+  ].concat(codingRoutes({ HttpError, loadProject, requireText, logClaude }), resultsRoutes({ HttpError, loadProject, ensureQuestionnaires })).map(([method, pattern, handler]) => {
     const names = [];
     const regex = new RegExp(`^${pattern.replace(/:(\w+)/g, (_, n) => (names.push(n), "([^/]+)"))}$`);
     return { method, regex, names, handler };
@@ -271,7 +275,11 @@ async function deleteProject({ db }, { id }) {
 async function duplicateProject({ db }, { id }) {
   const source = await loadProject(db, id);
   const newId = randomUUID();
-  await db.query("INSERT INTO projects (id, name, description, bot_draft, framework, questionnaire) VALUES ($1, $2, $3, $4, $5, $6)", [newId, `${source.name} (copy)`, source.description, JSON.stringify(source.bot_draft), source.framework ? JSON.stringify(source.framework) : null, source.questionnaire ? JSON.stringify(source.questionnaire) : null]);
+  await ensureQuestionnaires(db, source);
+  await db.query("INSERT INTO projects (id, name, description, bot_draft, framework) VALUES ($1, $2, $3, $4, $5)", [newId, `${source.name} (copy)`, source.description, JSON.stringify(source.bot_draft), source.framework ? JSON.stringify(source.framework) : null]);
+  for (const q of await db.query("SELECT data FROM questionnaires WHERE project_id = $1 ORDER BY created_at", [id])) {
+    await db.query("INSERT INTO questionnaires (id, project_id, data) VALUES ($1, $2, $3)", [randomUUID(), newId, JSON.stringify(q.data)]);
+  }
   const docs = await db.query("SELECT * FROM documents WHERE project_id = $1", [id]);
   for (const doc of docs) {
     const docId = randomUUID();
@@ -475,6 +483,7 @@ async function listConversations({ db }, { id }, _body, url) {
   if (q.get("runId")) add("c.run_id = ?", q.get("runId"));
   if (q.get("versionId")) add("c.bot_version_id = ?", q.get("versionId"));
   if (q.get("scenario")) add("COALESCE(c.meta->'plan'->>'scenario', '') = ?", q.get("scenario"));
+  if (q.get("questionnaireId")) add("c.meta->'questionnaire'->>'questionnaireId' = ?", q.get("questionnaireId"));
   if (q.get("kind") === "live") where.push("c.source = 'hand-written' AND COALESCE(c.meta->>'kind', 'live') = 'live'");
   else if (q.get("kind")) add("COALESCE(c.meta->>'kind', CASE c.source WHEN 'hand-written' THEN 'live' ELSE c.source END) = ?", q.get("kind"));
   const rows = await db.query(
@@ -767,9 +776,15 @@ async function createRun({ db }, { id }, body) {
     const scenarios = { askHuman: clampInt(s.askHuman, 0, count, 0), giveUp: clampInt(s.giveUp, 0, count, 0), misread: clampInt(s.misread, 0, count, 0) };
     if (scenarios.askHuman + scenarios.giveUp + scenarios.misread > count) throw new HttpError(400, `The scenarios add up to more than the ${count} conversations in this run.`);
     if ((scenarios.giveUp || scenarios.misread) && maxTurns < 2) throw new HttpError(400, "Giving up and misreading a reply need conversations of at least 2 user messages. Raise the maximum.");
-    const askQuestionnaire = Boolean(body.questionnaire);
-    if (askQuestionnaire && !hasQuestions(questionnaireOf(project))) throw new HttpError(400, "Set up the questionnaire first (Chat → Questionnaire), or untick it.");
-    const settings = { botVersionId: version.id, versionNo: version.version_no, personaIds, count, minTurns, maxTurns, simulatorModel, scenarios, questionnaire: askQuestionnaire };
+    // The questionnaire simulated users fill in at the end, if one is chosen.
+    let questionnaireId = null;
+    if (body.questionnaireId) {
+      const qn = await loadQuestionnaire(db, body.questionnaireId);
+      if (qn.project_id !== id) throw new HttpError(400, "That questionnaire belongs to another project.");
+      if (!qn.data.questions.length) throw new HttpError(400, "That questionnaire has no questions yet.");
+      questionnaireId = qn.id;
+    }
+    const settings = { botVersionId: version.id, versionNo: version.version_no, personaIds, count, minTurns, maxTurns, simulatorModel, scenarios, questionnaireId };
     const assigned = assignScenarios(count, scenarios);
     const label = String(body.label || `Run ${n}: ${count} simulated conversation${count === 1 ? "" : "s"}, v${version.version_no}`).slice(0, 200);
     await db.query("INSERT INTO runs (id, project_id, kind, label, settings) VALUES ($1, $2, $3, $4, $5)", [runId, id, kind, label, JSON.stringify(settings)]);
@@ -777,7 +792,7 @@ async function createRun({ db }, { id }, body) {
       const persona = personas[i % personas.length];
       const meta = {
         kind: "simulated", status: "pending", persona: persona.data, personaName: persona.data.name, framework,
-        plan: planConversation(assigned[i], { minTurns, maxTurns }), simulatorModel, ...(askQuestionnaire ? { askQuestionnaire: true } : {}),
+        plan: planConversation(assigned[i], { minTurns, maxTurns }), simulatorModel, ...(questionnaireId ? { askQuestionnaire: questionnaireId } : {}),
       };
       conversations.push({ personaId: persona.id, title: `${persona.data.name} #${Math.floor(i / personas.length) + 1}`, meta });
     }
@@ -848,11 +863,11 @@ async function finishSimulated(ctx, conv, meta, outcome) {
   };
   delete done.finishReason;
   // Questionnaire, answered in character, when the run asked for it.
-  if (meta.askQuestionnaire && messages.length) {
-    const [project] = await ctx.db.query("SELECT questionnaire FROM projects WHERE id = $1", [conv.project_id]);
-    const q = questionnaireOf(project ?? {});
-    if (hasQuestions(q)) {
-      const result = await answerInCharacter(ctx.claude, { model: meta.simulatorModel, persona: meta.persona, framework: meta.framework, goal: meta.goal || "", transcript: messages.map((m) => `${m.role === "user" ? "YOU" : "CHATBOT"}: ${m.text}`).join("\n\n"), outcomeText: OUTCOME_TEXT[outcome] ?? OUTCOME_TEXT.other, questionnaire: q });
+  if (typeof meta.askQuestionnaire === "string" && messages.length) {
+    const [row] = await ctx.db.query("SELECT * FROM questionnaires WHERE id = $1", [meta.askQuestionnaire]);
+    const q = row ? sanitiseQuestionnaire(row.data) : null;
+    if (q?.questions.length) {
+      const result = await answerInCharacter(ctx.claude, { model: meta.simulatorModel, persona: meta.persona, framework: meta.framework, goal: meta.goal || "", transcript: messages.map((m) => `${m.role === "user" ? "YOU" : "CHATBOT"}: ${m.text}`).join("\n\n"), outcomeText: OUTCOME_TEXT[outcome] ?? OUTCOME_TEXT.other, questionnaire: q, questionnaireId: row.id });
       await logClaude(ctx.db, conv.project_id, result, "simulated user");
       if (result.record) done.questionnaire = result.record;
     }
@@ -1084,6 +1099,8 @@ function sanitiseShare(input, current = {}) {
     humanMessage: String(s.humanMessage ?? "").slice(0, 1000),
     dailyLimit: Math.min(1000, Math.max(1, Math.round(Number(s.dailyLimit)) || 100)),
     maxMessages: Math.min(100, Math.max(1, Math.round(Number(s.maxMessages)) || 30)),
+    // The questionnaire shown after the chat (none if empty).
+    questionnaireId: s.questionnaireId ? String(s.questionnaireId) : null,
   };
 }
 
@@ -1098,6 +1115,7 @@ async function shareOut(db, project) {
 
 async function getShare({ db }, { id }) {
   let project = await loadProject(db, id);
+  if (await ensureQuestionnaires(db, project)) project = await loadProject(db, id);
   if (!project.share) {
     await db.query("UPDATE projects SET share = $2 WHERE id = $1 AND share IS NULL", [id, JSON.stringify(sanitiseShare({}, {}))]);
     project = await loadProject(db, id);
@@ -1109,6 +1127,10 @@ async function saveShare({ db }, { id }, body) {
   const project = await loadProject(db, id);
   const share = sanitiseShare(body.share ?? body, project.share ?? {});
   if (share.botVersionId) await loadVersion(db, id, share.botVersionId);
+  if (share.questionnaireId) {
+    const qn = await loadQuestionnaire(db, share.questionnaireId);
+    if (qn.project_id !== id) throw new HttpError(400, "That questionnaire belongs to another project.");
+  }
   await db.query("UPDATE projects SET share = $2, updated_at = now() WHERE id = $1", [id, JSON.stringify(share)]);
   return shareOut(db, await loadProject(db, id));
 }
@@ -1136,7 +1158,7 @@ async function publicRoute(ctx, request, url) {
     return {
       title: share.title, welcome: share.welcome, requireConsent: share.requireConsent, consentText: share.consentText,
       askRating: share.askRating, offerHuman: share.offerHuman, humanMessage: share.humanMessage, maxMessages: share.maxMessages,
-      questionnaire: participantQuestionnaire(project),
+      questionnaire: await participantQuestionnaire(ctx.db, project, share),
     };
   }
   if (request.method === "POST" && parts[3] === "start" && parts.length === 4) return publicStart(ctx, project, share, body);
@@ -1193,35 +1215,107 @@ async function publicMessage(ctx, project, share, convId, body) {
 // reason: "finished" (End chat) or "human" (Talk to a person). A rating can follow in a second call.
 // ---------- questionnaires (stage 5) ----------
 
-function questionnaireOf(project) {
-  return sanitiseQuestionnaire(project.questionnaire ?? {}, DEFAULT_QUESTIONNAIRE);
+async function loadQuestionnaire(db, id) {
+  const [row] = await db.query("SELECT * FROM questionnaires WHERE id = $1", [id]);
+  if (!row) throw new HttpError(404, "That questionnaire does not exist.");
+  return { ...row, data: sanitiseQuestionnaire(row.data) };
 }
 
-const hasQuestions = (q) => q.instruments.length > 0 || q.own.length > 0;
+// The first version kept one questionnaire per project; it becomes a saved questionnaire
+// (linked to the shared chat if real users saw it), and earlier answers are linked to it.
+// Returns true if anything was moved.
+async function ensureQuestionnaires(db, project) {
+  if (!project.questionnaire) return false;
+  const moved = fromOldSettings(project.questionnaire);
+  if (moved) {
+    const qid = randomUUID();
+    await db.query("INSERT INTO questionnaires (id, project_id, data) VALUES ($1, $2, $3)", [qid, project.id, JSON.stringify(moved.doc)]);
+    if (moved.realUsers && project.share) await db.query("UPDATE projects SET share = $2 WHERE id = $1", [project.id, JSON.stringify({ ...project.share, questionnaireId: qid })]);
+    const answered = await db.query("SELECT id, meta FROM conversations WHERE project_id = $1 AND meta->'questionnaire' IS NOT NULL", [project.id]);
+    for (const c of answered) await saveMeta(db, c.id, { ...c.meta, questionnaire: normaliseRecord(c.meta.questionnaire, qid) });
+  }
+  await db.query("UPDATE projects SET questionnaire = NULL WHERE id = $1", [project.id]);
+  return true;
+}
 
-function participantQuestionnaire(project) {
-  const q = questionnaireOf(project);
-  return q.realUsers && hasQuestions(q) ? questionnaireForm(q) : null;
+async function questionnaireOut(db, row, project) {
+  const [{ n }] = await db.query("SELECT count(*)::int AS n FROM conversations WHERE project_id = $1 AND meta->'questionnaire'->>'questionnaireId' = $2", [row.project_id, row.id]);
+  const share = project?.share ? sanitiseShare({}, project.share) : null;
+  return {
+    id: row.id, projectId: row.project_id, ...row.data, plan: scoringPlan(row.data.questions),
+    answered: n, forRealUsers: share?.questionnaireId === row.id, createdAt: row.created_at, updatedAt: row.updated_at,
+  };
+}
+
+async function listQuestionnaires({ db }, { id }) {
+  let project = await loadProject(db, id);
+  if (await ensureQuestionnaires(db, project)) project = await loadProject(db, id);
+  const rows = await db.query("SELECT * FROM questionnaires WHERE project_id = $1 ORDER BY created_at", [id]);
+  const out = [];
+  for (const r of rows) out.push(await questionnaireOut(db, { ...r, data: sanitiseQuestionnaire(r.data) }, project));
+  return { questionnaires: out, instruments: INSTRUMENTS, ownTypes: OWN_TYPES };
+}
+
+// New questionnaire: empty, or starting from whole standard questionnaires (body.from).
+async function createQuestionnaire({ db }, { id }, body) {
+  const project = await loadProject(db, id);
+  await ensureQuestionnaires(db, project);
+  const from = (Array.isArray(body.from) ? body.from : []).filter((k) => INSTRUMENTS[k]);
+  const doc = sanitiseQuestionnaire({ title: body.title, intro: body.intro, questions: body.questions ?? from.flatMap((k) => instrumentQuestions(k)) });
+  const qid = randomUUID();
+  await db.query("INSERT INTO questionnaires (id, project_id, data) VALUES ($1, $2, $3)", [qid, id, JSON.stringify(doc)]);
+  return getQuestionnaire({ db }, { id: qid });
 }
 
 async function getQuestionnaire({ db }, { id }) {
-  const project = await loadProject(db, id);
-  return { questionnaire: questionnaireOf(project), instruments: INSTRUMENTS, ownTypes: OWN_TYPES, isSet: Boolean(project.questionnaire) };
+  const row = await loadQuestionnaire(db, id);
+  const project = await loadProject(db, row.project_id);
+  return { questionnaire: await questionnaireOut(db, row, project), instruments: INSTRUMENTS, ownTypes: OWN_TYPES };
 }
 
+// Saves a new version. Answers already given keep the questions they were asked.
 async function putQuestionnaire({ db }, { id }, body) {
-  const project = await loadProject(db, id);
-  const q = sanitiseQuestionnaire(body.questionnaire ?? {}, questionnaireOf(project));
-  await db.query("UPDATE projects SET questionnaire = $2, updated_at = now() WHERE id = $1", [id, JSON.stringify(q)]);
+  const row = await loadQuestionnaire(db, id);
+  const doc = sanitiseQuestionnaire({ ...row.data, ...body });
+  await db.query("UPDATE questionnaires SET data = $2, updated_at = now() WHERE id = $1", [id, JSON.stringify(doc)]);
   return getQuestionnaire({ db }, { id });
 }
 
-// A participant's answers, after the chat has ended. Sent once; a second send replaces it.
+async function deleteQuestionnaire({ db }, { id }) {
+  const row = await loadQuestionnaire(db, id);
+  const project = await loadProject(db, row.project_id);
+  if (project.share?.questionnaireId === id) await db.query("UPDATE projects SET share = $2 WHERE id = $1", [project.id, JSON.stringify({ ...project.share, questionnaireId: null })]);
+  await db.query("DELETE FROM questionnaires WHERE id = $1", [id]);
+  return { ok: true };
+}
+
+async function duplicateQuestionnaire({ db }, { id }) {
+  const row = await loadQuestionnaire(db, id);
+  const qid = randomUUID();
+  await db.query("INSERT INTO questionnaires (id, project_id, data) VALUES ($1, $2, $3)", [qid, row.project_id, JSON.stringify({ ...row.data, title: `${row.data.title} (copy)`.slice(0, 120) })]);
+  return getQuestionnaire({ db }, { id: qid });
+}
+
+// The questionnaire linked to the shared chat, as participants see it (or null).
+async function participantQuestionnaire(db, project, share) {
+  if (await ensureQuestionnaires(db, project)) {
+    const [fresh] = await db.query("SELECT share FROM projects WHERE id = $1", [project.id]);
+    share = sanitiseShare({}, fresh.share ?? {});
+  }
+  if (!share.questionnaireId) return null;
+  const [row] = await db.query("SELECT * FROM questionnaires WHERE id = $1 AND project_id = $2", [share.questionnaireId, project.id]);
+  if (!row) return null;
+  const doc = sanitiseQuestionnaire(row.data);
+  return doc.questions.length ? questionnaireForm(doc) : null;
+}
+
+// A participant's answers, after the chat has ended. A second send replaces the first.
 async function publicQuestionnaire({ db }, project, convId, body) {
   const conv = await loadParticipantConversation(db, project, convId, body.key);
-  const q = questionnaireOf(project);
-  if (!q.realUsers || !hasQuestions(q)) throw new HttpError(400, "There is no questionnaire for this chat.");
-  const record = recordAnswers(q, body.answers ?? {}, "participant");
+  const share = sanitiseShare({}, project.share ?? {});
+  const [row] = share.questionnaireId ? await db.query("SELECT * FROM questionnaires WHERE id = $1 AND project_id = $2", [share.questionnaireId, project.id]) : [];
+  if (!row) throw new HttpError(400, "There is no questionnaire for this chat.");
+  const record = recordAnswers(sanitiseQuestionnaire(row.data), body.answers ?? {}, "participant", row.id);
   if (!record) throw new HttpError(400, "Please answer at least one question, or skip the questionnaire.");
   await saveMeta(db, convId, { ...conv.meta, questionnaire: record });
   return { ok: true };

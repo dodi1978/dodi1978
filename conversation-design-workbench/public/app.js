@@ -3,7 +3,7 @@
 import { state, h, api, toast, fail, when, money, plural, setCrumbs, fill, render, busy, confirmDialog, showDialog, passageView, messageView } from "./ui.js";
 import { interactionsTab, createTab } from "./interactions.js";
 import { resultsTab } from "./results.js";
-import { questionnaireTab } from "./questionnaire.js";
+import { questionnairesTab } from "./questionnaire.js";
 import { codingTab } from "./coding.js";
 
 const app = document.getElementById("app");
@@ -121,6 +121,7 @@ const TABS = [
   ["overview", "Overview"],
   ["design", "Chatbot design"],
   ["chat", "Chat"],
+  ["questionnaires", "Questionnaires"],
   ["create", "Create interactions"],
   ["interactions", "Interactions"],
   ["coding", "Coding"],
@@ -142,7 +143,7 @@ async function projectPage(projectId, tab, extra) {
     TABS.map(([key, label]) => h("a", { href: `#/p/${projectId}/${key}`, class: key === tab ? "active" : "", "aria-current": key === tab ? "page" : null }, label)));
   const body = h("div");
   render(h("h1", {}, project.name), tabs, body);
-  const pages = { overview: overviewTab, design: designTab, chat: chatTab, create: createTab, interactions: interactionsTab, coding: codingTab, results: resultsTab };
+  const pages = { overview: overviewTab, design: designTab, chat: chatTab, questionnaires: questionnairesTab, create: createTab, interactions: interactionsTab, coding: codingTab, results: resultsTab };
   await (pages[tab] ?? overviewTab)(body, projectId, data, extra);
 }
 
@@ -503,10 +504,14 @@ async function botTab(body, projectId) {
 // ---------- test chat ----------
 
 // "Chat": two sub-tabs, chatting with real users through a link, and testing the bot yourself.
-const CHAT_PARTS = [["real", "Real user chat"], ["test", "Test chat"], ["questionnaire", "Questionnaire"]];
+const CHAT_PARTS = [["real", "Real user chat"], ["test", "Test chat"]];
 
 async function chatTab(body, projectId, overview, extra = []) {
   const [part, ...rest] = extra;
+  if (part === "questionnaire") {
+    location.replace(`#/p/${projectId}/questionnaires`);
+    return;
+  }
   if (part && !CHAT_PARTS.some(([k]) => k === part)) {
     // Addresses from before the sub-tabs (…/chat/<conversation>) open in Test chat.
     location.replace(`#/p/${projectId}/chat/test/${extra.join("/")}`);
@@ -519,7 +524,6 @@ async function chatTab(body, projectId, overview, extra = []) {
       CHAT_PARTS.map(([key, label]) => h("a", { href: `#/p/${projectId}/chat/${key}`, class: key === current ? "active" : "", "aria-current": key === current ? "page" : null }, label))),
     inner);
   if (current === "test") await testChatTab(inner, projectId, rest);
-  else if (current === "questionnaire") await questionnaireTab(inner, projectId);
   else await realChatTab(inner, projectId);
 }
 
@@ -750,7 +754,13 @@ function shareSettings(holder, projectId, versions, s, reload) {
     humanMessage: h("textarea", { id: "sh-human-msg", rows: 2 }, s.humanMessage),
     dailyLimit: h("input", { id: "sh-daily", type: "number", min: 1, max: 1000, value: s.dailyLimit }),
     maxMessages: h("input", { id: "sh-max", type: "number", min: 1, max: 100, value: s.maxMessages }),
+    questionnaire: h("select", { id: "sh-questionnaire" }, h("option", { value: "" }, "None")),
   };
+  // The questionnaire after the chat: one of the project's saved questionnaires.
+  api("GET", `/api/projects/${projectId}/questionnaires`).then(({ questionnaires }) => {
+    fill(f.questionnaire, h("option", { value: "" }, questionnaires.length ? "None" : "None (no questionnaires yet)"),
+      questionnaires.map((q) => h("option", { value: q.id, selected: q.id === s.questionnaireId, disabled: !q.questions.length }, `${q.title} (${q.questions.length} question${q.questions.length === 1 ? "" : "s"})`)));
+  }).catch(() => {});
   const save = h("button", { class: "primary", type: "submit" }, "Save settings");
   const check = (input, label, hint) => h("div", { class: "field" }, h("label", { class: "check", for: input.id }, input, ` ${label}`), hint ? h("div", { class: "hint" }, hint) : null);
   fill(holder, h("div", { class: "card share-card" },
@@ -764,6 +774,7 @@ function shareSettings(holder, projectId, versions, s, reload) {
           requireConsent: f.requireConsent.checked, consentText: f.consentText.value, askRating: f.askRating.checked,
           offerHuman: f.offerHuman.checked, humanMessage: f.humanMessage.value,
           dailyLimit: Number(f.dailyLimit.value), maxMessages: Number(f.maxMessages.value),
+          questionnaireId: f.questionnaire.value || null,
         } });
         toast("Saved.");
         reload();
@@ -782,6 +793,8 @@ function shareSettings(holder, projectId, versions, s, reload) {
       check(f.requireConsent, "Ask participants to agree before they start"),
       h("div", { class: "field" }, h("label", { for: "sh-consent-text" }, "Consent statement"), f.consentText),
       check(f.askRating, "Ask for a satisfaction rating (1–5) at the end"),
+      h("div", { class: "field" }, h("label", { for: "sh-questionnaire" }, "Questionnaire after the chat"), f.questionnaire,
+        h("div", { class: "hint" }, "Shown after the rating. Create and edit questionnaires under ", h("a", { href: `#/p/${projectId}/questionnaires` }, "Questionnaires"), ".")),
       check(f.offerHuman, "Show a “Talk to a person” button", "Pressing it ends the chat and records an escalation."),
       h("div", { class: "field" }, h("label", { for: "sh-human-msg" }, "Message shown after “Talk to a person”"), f.humanMessage),
       h("div", { class: "grid-2" },

@@ -1,9 +1,13 @@
-// Stage 5: questionnaires after the chat. Standard instruments (BUS-11, SUS, UMUX-LITE)
-// and the researcher's own questions, for real users (after the public chat) and, if
-// chosen, for simulated users (answered in character at the end of a simulation).
+// Stage 5: questionnaires after the chat. A project keeps any number of questionnaires,
+// each with a title and an ordered list of questions. A question is either a single item
+// from a standard questionnaire (BUS-11, SUS, UMUX-LITE: the "item bank"), so you can put
+// together your own selection, or one of your own questions (rating scale, multiple
+// choice, yes/no, open). Standard scores are calculated when the items they need are
+// included: SUS and UMUX-LITE need every item; BUS-11 is scored on the items included
+// (marked "adapted" when not all 11 are).
 //
-// Item wording is editable per project (e.g. "system" → "chatbot"); scoring follows the
-// item positions, so keep the order and meaning of the standard items when editing.
+// Real users answer the questionnaire linked to the shared chat; simulated users answer
+// the one chosen for a run, in character.
 
 import { personaProfile } from "./personas.js";
 import { SIMULATOR_SYSTEM } from "./simulate.js";
@@ -79,7 +83,6 @@ export const OWN_TYPES = {
   text: "Open question",
 };
 
-// Questions saved before the rating scale had its own range.
 const OLD_RATINGS = {
   likert5: { min: 1, max: 5, low: "Strongly disagree", high: "Strongly agree" },
   likert7: { min: 1, max: 7, low: "Strongly disagree", high: "Strongly agree" },
@@ -92,24 +95,33 @@ const int = (v, lo, hi, dflt) => {
   return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : dflt;
 };
 
-export const DEFAULT_QUESTIONNAIRE = {
-  instruments: [],
-  wording: {},
-  removed: {},
-  own: [],
-  intro: "Please answer a few short questions about the chat. There are no right or wrong answers.",
-  realUsers: true,
-};
+export const itemId = (source, index) => `${source}_${index + 1}`;
 
-function sanitiseOwn(o, id) {
-  let type = o.type;
+// The questions of a standard questionnaire, as they are added from the item bank.
+export function instrumentQuestions(source) {
+  return INSTRUMENTS[source].items.map((t, i) => ({ id: itemId(source, i), kind: "item", source, index: i, text: t }));
+}
+
+function sanitiseQuestion(o, usedIds, n) {
+  if (o?.kind === "item" || INSTRUMENTS[o?.source]) {
+    const def = INSTRUMENTS[o.source];
+    const index = Number(o.index);
+    if (!def || !Number.isInteger(index) || index < 0 || index >= def.items.length) return null;
+    const id = itemId(o.source, index);
+    if (usedIds.has(id)) return null; // each item at most once
+    usedIds.add(id);
+    return { id, kind: "item", source: o.source, index, text: text(o.text, 400) || def.items[index] };
+  }
+  let type = o?.type;
   let rating = null;
   if (OLD_RATINGS[type]) {
     rating = OLD_RATINGS[type];
     type = "rating";
   }
   if (!OWN_TYPES[type]) type = "rating";
-  const out = { id, text: text(o.text, 500), type };
+  // Own questions keep their id; new ones are numbered by the caller once they are kept.
+  const keep = /^q[a-z0-9_]{1,30}$/.test(o?.id ?? "") && !usedIds.has(o.id) ? o.id : null;
+  const out = { id: keep, kind: "own", type, text: text(o?.text, 500) };
   if (type === "rating") {
     const min = int(o.min ?? rating?.min, 0, 1, 1);
     out.min = min;
@@ -118,161 +130,174 @@ function sanitiseOwn(o, id) {
     out.high = text(o.high ?? rating?.high ?? "", 60);
   }
   if (type === "choice" || type === "multi") out.options = [...new Set((Array.isArray(o.options) ? o.options : []).map((x) => text(x, 120)).filter(Boolean))].slice(0, 15);
+  if (!out.text || (out.options && out.options.length < 2)) return null;
+  if (!out.id) {
+    let k = n;
+    while (usedIds.has(`q${k}`)) k++;
+    out.id = `q${k}`;
+  }
+  usedIds.add(out.id);
   return out;
 }
 
-// A project's questionnaire settings, cleaned.
-export function sanitiseQuestionnaire(input = {}, previous = DEFAULT_QUESTIONNAIRE) {
-  const q = { ...DEFAULT_QUESTIONNAIRE, ...previous, ...input };
-  const instruments = (Array.isArray(q.instruments) ? q.instruments : []).filter((k) => INSTRUMENTS[k]);
-  const wording = {};
-  const removed = {};
-  for (const [k, def] of Object.entries(INSTRUMENTS)) {
-    const w = q.wording?.[k];
-    if (Array.isArray(w) && w.length === def.items.length) {
-      const items = w.map((t, i) => text(t, 400) || def.items[i]);
-      if (items.some((t, i) => t !== def.items[i])) wording[k] = items;
-    }
-    // Items left out of a standard questionnaire (at least one item stays).
-    const r = [...new Set((Array.isArray(q.removed?.[k]) ? q.removed[k] : []).map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < def.items.length))].sort((a, b) => a - b);
-    if (r.length && r.length < def.items.length) removed[k] = r;
+export const DEFAULT_INTRO = "Please answer a few short questions about the chat. There are no right or wrong answers.";
+
+// A questionnaire as saved: title, introduction and its questions in order.
+export function sanitiseQuestionnaire(input = {}) {
+  const list = (Array.isArray(input.questions) ? input.questions : []).slice(0, 80);
+  // Existing ids are kept; new own questions are numbered after the highest one used.
+  const used = new Set(list.map((q) => q?.id).filter((id) => /^q[a-z0-9_]{1,30}$/.test(id ?? "")));
+  const taken = new Set();
+  let n = Math.max(0, ...[...used].map((id) => Number(/^q(\d+)/.exec(id)?.[1]) || 0));
+  const questions = [];
+  for (const q of list) {
+    const isOwn = !(q?.kind === "item" || INSTRUMENTS[q?.source]);
+    const hasId = isOwn && used.has(q?.id) && !taken.has(q.id);
+    const clean = sanitiseQuestion(hasId ? q : isOwn ? { ...q, id: undefined } : q, taken, n + 1);
+    if (!clean) continue;
+    if (isOwn && !hasId) n = Number(/^q(\d+)/.exec(clean.id)?.[1]) || n;
+    questions.push(clean);
   }
-  const ids = new Set();
-  const own = (Array.isArray(q.own) ? q.own : []).slice(0, 40).map((o, i) => {
-    let id = /^[a-z0-9_]{1,30}$/.test(o.id ?? "") ? o.id : `q${i + 1}`;
-    while (ids.has(id)) id = `${id}_`;
-    ids.add(id);
-    return sanitiseOwn(o, id);
-  }).filter((o) => o.text && (!o.options || o.options.length >= 2));
-  return { instruments: [...new Set(instruments)], wording, removed, own, intro: text(q.intro, 1000), realUsers: q.realUsers !== false };
-}
-
-export function itemsOf(questionnaire, key) {
-  return questionnaire.wording?.[key] ?? INSTRUMENTS[key].items;
-}
-
-const removedOf = (questionnaire, key) => questionnaire.removed?.[key] ?? [];
-
-// What a participant (or simulated user) is shown. Items keep their position (index) in
-// the published questionnaire, so answers can be scored however many were left out.
-export function questionnaireForm(questionnaire) {
   return {
-    intro: questionnaire.intro,
-    instruments: questionnaire.instruments.map((k) => {
-      const removed = removedOf(questionnaire, k);
-      return {
-        key: k, points: INSTRUMENTS[k].points, anchors: INSTRUMENTS[k].anchors,
-        items: itemsOf(questionnaire, k).map((t, i) => ({ index: i, text: t })).filter((x) => !removed.includes(x.index)),
-      };
-    }),
-    own: questionnaire.own,
+    title: text(input.title, 120) || "Untitled questionnaire",
+    intro: input.intro === undefined ? DEFAULT_INTRO : text(input.intro, 1000),
+    questions,
+  };
+}
+
+// Which standard scores a questionnaire can give, from the items it includes.
+export function scoringPlan(questions) {
+  const plan = {};
+  for (const [k, def] of Object.entries(INSTRUMENTS)) {
+    const included = questions.filter((q) => q.kind === "item" && q.source === k).map((q) => q.index).sort((a, b) => a - b);
+    if (!included.length) continue;
+    const complete = included.length === def.items.length;
+    plan[k] = { included, complete, scored: complete || k === "bus11", adapted: !complete && k === "bus11" };
+  }
+  return plan;
+}
+
+export const ITEM_SCALE = (source) => ({ points: INSTRUMENTS[source].points, anchors: INSTRUMENTS[source].anchors });
+
+// What a participant (or simulated user) is shown, in order.
+export function questionnaireForm(doc) {
+  return {
+    title: doc.title,
+    intro: doc.intro,
+    questions: doc.questions.map((q) => (q.kind === "item" ? { id: q.id, kind: "item", type: "rating", text: q.text, min: 1, max: INSTRUMENTS[q.source].points, low: INSTRUMENTS[q.source].anchors[0], high: INSTRUMENTS[q.source].anchors[1] } : q)),
   };
 }
 
 const round = (v, d = 1) => Math.round(v * 10 ** d) / 10 ** d;
+const meanOf = (xs) => xs.reduce((n, x) => n + x, 0) / xs.length;
 
-// Scores for complete instruments; incomplete ones get no score. With items left out,
-// BUS-11 is scored on the remaining items (marked "adapted"); SUS and UMUX-LITE have no
-// standard score, because their published scoring needs every item.
-export function scoreInstrument(key, answers, removed = []) {
-  const def = INSTRUMENTS[key];
-  if (!Array.isArray(answers) || answers.length !== def.items.length) return null;
-  const asked = def.items.map((_, i) => i).filter((i) => !removed.includes(i));
-  if (asked.some((i) => !Number.isInteger(answers[i]) || answers[i] < 1 || answers[i] > def.points)) return null;
-  if (removed.length && key !== "bus11") return null;
-  if (key === "sus") return { score: round(answers.reduce((n, a, i) => n + (i % 2 === 0 ? a - 1 : 5 - a), 0) * 2.5) };
-  if (key === "umux_lite") return { score: round(((answers[0] + answers[1] - 2) / 12) * 100) };
-  if (key === "bus11") {
-    const meanOf = (xs) => xs.reduce((n, x) => n + x, 0) / xs.length;
-    const m = meanOf(asked.map((i) => answers[i]));
-    const factors = {};
-    for (const f of def.factors) {
-      const items = f.items.filter((i) => asked.includes(i));
-      if (items.length) factors[f.key] = round(meanOf(items.map((i) => answers[i])), 2);
+// Standard scores from the answers to the items included (answers keyed by question id).
+export function scoreAnswers(questions, answers) {
+  const scores = {};
+  for (const [k, p] of Object.entries(scoringPlan(questions))) {
+    if (!p.scored) continue;
+    const def = INSTRUMENTS[k];
+    const vals = p.included.map((i) => answers[itemId(k, i)]);
+    if (vals.some((v) => !Number.isInteger(v) || v < 1 || v > def.points)) continue;
+    const at = (i) => answers[itemId(k, i)];
+    if (k === "sus") scores.sus = { score: round(def.items.reduce((n, _, i) => n + (i % 2 === 0 ? at(i) - 1 : 5 - at(i)), 0) * 2.5) };
+    if (k === "umux_lite") scores.umux_lite = { score: round(((at(0) + at(1) - 2) / 12) * 100) };
+    if (k === "bus11") {
+      const m = meanOf(vals);
+      const factors = {};
+      for (const f of def.factors) {
+        const items = f.items.filter((i) => p.included.includes(i));
+        if (items.length) factors[f.key] = round(meanOf(items.map(at)), 2);
+      }
+      scores.bus11 = { score: round(((m - 1) / 4) * 100), mean: round(m, 2), factors, ...(p.adapted ? { adapted: true, items: p.included.length } : {}) };
     }
-    return { score: round(((m - 1) / 4) * 100), mean: round(m, 2), factors, ...(removed.length ? { adapted: true, items: asked.length } : {}) };
   }
-  return null;
+  return scores;
 }
 
-// Cleans submitted answers against the questionnaire and scores them. Instrument answers
-// are arrays by item position (null for items not asked or not answered). Partial answers
-// are kept (a participant may skip questions), but only complete instruments are scored.
-export function recordAnswers(questionnaire, body = {}, by = "participant") {
+// Cleans submitted answers ({ questionId: value }) against the questionnaire, and scores
+// them. Unanswered questions are left out. The questions asked are stored with the answers,
+// so later edits to the questionnaire do not change the record.
+export function recordAnswers(doc, body = {}, by = "participant", questionnaireId = null) {
   const answers = {};
-  const scores = {};
-  const removed = {};
-  for (const k of questionnaire.instruments) {
-    const def = INSTRUMENTS[k];
-    const gone = removedOf(questionnaire, k);
-    const raw = Array.isArray(body[k]) ? body[k] : [];
-    const list = def.items.map((_, i) => {
-      if (gone.includes(i)) return null;
-      const v = Number(raw[i]);
-      return Number.isInteger(v) && v >= 1 && v <= def.points ? v : null;
-    });
-    if (list.some((v) => v !== null)) answers[k] = list;
-    if (gone.length) removed[k] = gone;
-    const s = scoreInstrument(k, list, gone);
-    if (s) scores[k] = s;
-  }
-  const own = {};
-  for (const q of questionnaire.own) {
-    const v = body.own?.[q.id];
+  for (const q of questionnaireForm(doc).questions) {
+    const v = body[q.id];
     if (v === undefined || v === null || v === "") continue;
-    if (q.type === "text") { if (text(v, 2000)) own[q.id] = text(v, 2000); }
-    else if (q.type === "yes_no") own[q.id] = v === true || v === "yes" || v === "true";
-    else if (q.type === "choice") { if (q.options.includes(String(v))) own[q.id] = String(v); }
+    if (q.type === "text") { if (text(v, 2000)) answers[q.id] = text(v, 2000); }
+    else if (q.type === "yes_no") answers[q.id] = v === true || v === "yes" || v === "true";
+    else if (q.type === "choice") { if (q.options.includes(String(v))) answers[q.id] = String(v); }
     else if (q.type === "multi") {
-      const picked = (Array.isArray(v) ? v : [v]).map(String).filter((x) => q.options.includes(x));
-      if (picked.length) own[q.id] = [...new Set(picked)];
+      const picked = [...new Set((Array.isArray(v) ? v : [v]).map(String).filter((x) => q.options.includes(x)))];
+      if (picked.length) answers[q.id] = picked;
     } else {
       const n = Number(v);
-      if (Number.isInteger(n) && n >= q.min && n <= q.max) own[q.id] = n;
+      if (Number.isInteger(n) && n >= q.min && n <= q.max) answers[q.id] = n;
     }
   }
-  if (Object.keys(own).length) answers.own = own;
   if (!Object.keys(answers).length) return null;
-  // The wording used, so later edits to the questionnaire do not change what was asked.
-  const asked = Object.fromEntries(questionnaire.instruments.filter((k) => answers[k]).map((k) => [k, itemsOf(questionnaire, k)]));
-  return { answers, scores, asked, ...(Object.keys(removed).length ? { removed } : {}), own: questionnaire.own.filter((q) => q.id in own), by, at: new Date().toISOString() };
+  return { questionnaireId, title: doc.title, answers, scores: scoreAnswers(doc.questions, answers), questions: doc.questions, by, at: new Date().toISOString() };
+}
+
+// Records from before saved questionnaires (stage 5, first version): the same answers,
+// keyed by question id, so results treat old and new alike.
+export function normaliseRecord(r, fallbackId = null) {
+  if (!r || r.questions) return r;
+  const questions = [];
+  const answers = {};
+  for (const [k, def] of Object.entries(INSTRUMENTS)) {
+    const list = r.answers?.[k];
+    if (!Array.isArray(list)) continue;
+    const removed = r.removed?.[k] ?? [];
+    def.items.forEach((t, i) => {
+      if (removed.includes(i)) return;
+      questions.push({ id: itemId(k, i), kind: "item", source: k, index: i, text: r.asked?.[k]?.[i] ?? t });
+      if (list[i] !== null && list[i] !== undefined) answers[itemId(k, i)] = list[i];
+    });
+  }
+  for (const q of r.own ?? []) {
+    const clean = sanitiseQuestion(q.id?.startsWith("q") ? q : { ...q, id: `q${q.id}` }, new Set(), 0);
+    if (!clean) continue;
+    questions.push(clean);
+    const v = r.answers?.own?.[q.id];
+    if (v !== undefined) answers[clean.id] = v;
+  }
+  return { questionnaireId: r.questionnaireId ?? fallbackId, title: r.title ?? "Questionnaire", answers, scores: scoreAnswers(questions, answers), questions, by: r.by, at: r.at };
+}
+
+// The first version kept one questionnaire per project (standard instruments plus own
+// questions); it becomes a saved questionnaire.
+export function fromOldSettings(old) {
+  if (!old) return null;
+  const questions = [];
+  for (const k of old.instruments ?? []) {
+    if (!INSTRUMENTS[k]) continue;
+    const removed = old.removed?.[k] ?? [];
+    INSTRUMENTS[k].items.forEach((t, i) => {
+      if (!removed.includes(i)) questions.push({ kind: "item", source: k, index: i, text: old.wording?.[k]?.[i] ?? t });
+    });
+  }
+  for (const o of old.own ?? []) questions.push({ ...o, id: /^q/.test(o.id ?? "") ? o.id : undefined });
+  if (!questions.length) return null;
+  return { doc: sanitiseQuestionnaire({ title: "Questionnaire", intro: old.intro, questions }), realUsers: old.realUsers !== false };
 }
 
 const ratingLabel = (q) => `rating ${q.min}–${q.max}${q.low || q.high ? ` (${q.min} = ${q.low || "lowest"}, ${q.max} = ${q.high || "highest"})` : ""}`;
-export const ownTypeLabel = (q) => (q.type === "rating" ? ratingLabel(q) : q.type === "choice" ? `one of: ${q.options.join(" / ")}` : q.type === "multi" ? `any of: ${q.options.join(" / ")}` : OWN_TYPES[q.type]);
+export const answerLabel = (q) => (q.type === "rating" ? ratingLabel(q) : q.type === "choice" ? `one of: ${q.options.join(" / ")}` : q.type === "multi" ? `any of: ${q.options.join(" / ")}` : OWN_TYPES[q.type]);
 
 // A simulated user fills in the questionnaire in character, after the conversation.
-export async function answerInCharacter(claude, { model, effort = "low", persona, framework, goal, transcript, outcomeText, questionnaire }) {
+export async function answerInCharacter(claude, { model, effort = "low", persona, framework, goal, transcript, outcomeText, questionnaire, questionnaireId }) {
   const form = questionnaireForm(questionnaire);
   const properties = {};
-  const lines = [];
-  for (const inst of form.instruments) {
-    properties[inst.key] = { type: "array", items: { type: "integer", minimum: 1, maximum: inst.points }, minItems: inst.items.length, maxItems: inst.items.length };
-    lines.push(`${inst.key} (answer each 1 = ${inst.anchors[0].toLowerCase()} … ${inst.points} = ${inst.anchors[1].toLowerCase()}, in this order):\n${inst.items.map((it, i) => `${i + 1}. ${it.text}`).join("\n")}`);
-  }
-  if (form.own.length) {
-    const ownProps = {};
-    for (const q of form.own) {
-      if (q.type === "text") ownProps[q.id] = { type: "string" };
-      else if (q.type === "yes_no") ownProps[q.id] = { type: "boolean" };
-      else if (q.type === "choice") ownProps[q.id] = { type: "string", enum: q.options };
-      else if (q.type === "multi") ownProps[q.id] = { type: "array", items: { type: "string", enum: q.options } };
-      else ownProps[q.id] = { type: "integer", minimum: q.min, maximum: q.max };
-    }
-    properties.own = { type: "object", properties: ownProps, required: form.own.map((q) => q.id), additionalProperties: false };
-    lines.push(`own (the researcher's questions):\n${form.own.map((q) => `- ${q.id}: ${q.text} [${ownTypeLabel(q)}]`).join("\n")}`);
+  for (const q of form.questions) {
+    if (q.type === "text") properties[q.id] = { type: "string" };
+    else if (q.type === "yes_no") properties[q.id] = { type: "boolean" };
+    else if (q.type === "choice") properties[q.id] = { type: "string", enum: q.options };
+    else if (q.type === "multi") properties[q.id] = { type: "array", items: { type: "string", enum: q.options } };
+    else properties[q.id] = { type: "integer", minimum: q.min, maximum: q.max };
   }
   const schema = { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
-  const prompt = `PERSONA\n${personaProfile(persona, framework)}\n\nYOUR GOAL\n${goal || "(none given)"}\n\nCONVERSATION\n${transcript}\n\nHOW IT ENDED\n${outcomeText}\n\nAfter the chat you are asked to fill in a short questionnaire about the chatbot. Answer every item as this persona honestly would, based on what actually happened in the conversation and on what matters to them. Do not try to be consistent for its own sake; answer each item on its own terms.\n\n${lines.join("\n\n")}`;
+  const lines = form.questions.map((q) => `- ${q.id}: ${q.text} [${answerLabel(q)}]`);
+  const prompt = `PERSONA\n${personaProfile(persona, framework)}\n\nYOUR GOAL\n${goal || "(none given)"}\n\nCONVERSATION\n${transcript}\n\nHOW IT ENDED\n${outcomeText}\n\nAfter the chat you are asked to fill in a short questionnaire about the chatbot. Answer every question as this persona honestly would, based on what actually happened in the conversation and on what matters to them. Do not try to be consistent for its own sake; answer each question on its own terms.\n\n${lines.join("\n")}`;
   const result = await claude.complete({ model, effort, system: SIMULATOR_SYSTEM, messages: [{ role: "user", content: prompt }], maxTokens: 1500, schema });
-  // Back from the items shown to their positions in the published questionnaire.
-  const json = result.json ? { ...result.json } : null;
-  if (json) {
-    for (const inst of form.instruments) {
-      const full = INSTRUMENTS[inst.key].items.map(() => null);
-      inst.items.forEach((it, i) => { full[it.index] = json[inst.key]?.[i] ?? null; });
-      json[inst.key] = full;
-    }
-  }
-  return { ...result, record: json ? recordAnswers(questionnaire, json, "simulated") : null };
+  return { ...result, record: result.json ? recordAnswers(questionnaire, result.json, "simulated", questionnaireId) : null };
 }

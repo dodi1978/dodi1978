@@ -188,6 +188,15 @@ const SCHEMA = [
   `ALTER TABLE annotations ADD COLUMN IF NOT EXISTS highlights JSONB NOT NULL DEFAULT '[]'::jsonb`,
   // Stage 5: the questionnaire shown after the chat (NULL until set up).
   `ALTER TABLE projects ADD COLUMN IF NOT EXISTS questionnaire JSONB`,
+  // Saved questionnaires: a title, an introduction and an ordered list of questions.
+  `CREATE TABLE IF NOT EXISTS questionnaires (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+     data JSONB NOT NULL,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS questionnaires_project_idx ON questionnaires(project_id)`,
   // Your own code sets saved to the library, for use in any project. A copy: it stays
   // when the project it came from is deleted.
   `CREATE TABLE IF NOT EXISTS library_sets (
