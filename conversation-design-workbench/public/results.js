@@ -1,9 +1,9 @@
 // Stage 4 pages: standard measures, coded results compared across groups, and Find & read.
 
 import { h, api, fail, plural, fill, when } from "./ui.js";
-import { formatValue, markText } from "./coding.js";
+import { formatValue, markText, agreementTab, noCodingYet, RESULTS_PARTS } from "./coding.js";
 
-const PARTS = [["measures", "Measures"], ["codes", "Coded results"], ["find", "Find & read"]];
+const PARTS = RESULTS_PARTS;
 const TYPES = [["", "All types"], ["real", "Real users"], ["simulated", "Simulated"], ["single_question", "Test questions"], ["live", "Test chats"], ["written", "Written"], ["imported", "Imported"]];
 const TYPE_LABEL = Object.fromEntries(TYPES.slice(1));
 const GROUPINGS = [["", "No comparison"], ["type", "Type of interaction"], ["origin", "Real users vs created in the workbench"], ["persona", "Persona"], ["version", "Bot version"], ["run", "Run"]];
@@ -36,6 +36,7 @@ export async function resultsTab(body, projectId, _overview, extra = []) {
   }
   if (part === "measures") return measuresPage(body, projectId);
   if (part === "codes") return codesPage(body, projectId);
+  if (part === "agreement") return agreementTab(body, projectId, extra[1]);
   return findPage(body, projectId);
 }
 
@@ -91,59 +92,76 @@ async function measuresPage(body, projectId) {
 
 // ---------- coded results ----------
 
+// How often each code and category was applied: counts and percentages, for you and the
+// AI side by side, or compared across groups (persona, bot version, type…).
 async function codesPage(body, projectId) {
   const params = query();
   const { sets } = await api("GET", `/api/projects/${projectId}/code-sets`);
   if (!sets.length) {
-    fill(body, subtabs(projectId, "codes"), h("div", { class: "card empty" }, h("p", {}, "There are no code sets yet."), h("a", { class: "button primary", href: `#/p/${projectId}/coding/codebook` }, "Set up the codebook")));
+    fill(body, subtabs(projectId, "codes"), noCodingYet(projectId));
     return;
   }
-  const set = sets.find((s) => s.id === params.get("set")) ?? sets[0];
+  const set = sets.find((s) => s.id === params.get("set")) ?? sets.find((s) => s.humanUnits || s.aiUnits) ?? sets[0];
   const level = set.levels?.includes(params.get("level")) ? params.get("level") : set.appliesTo;
-  const by = params.get("by") ?? "type";
-  const coder = params.get("coder") ?? "best";
+  const by = params.get("by") ?? "";
+  const coder = params.get("coder") ?? (by ? "best" : "both");
   const kind = params.get("kind") ?? "";
-  const state = { set: set.id, level: set.levels?.length > 1 ? level : "", by, coder, kind };
+  const usedOnly = params.get("used") === "1";
+  const state = { set: set.id, level: set.levels?.length > 1 ? level : "", by, coder, kind, used: usedOnly ? "1" : "" };
   const nav = (changes) => go(projectId, "codes", new URLSearchParams(Object.entries({ ...state, ...changes })));
   const data = await api("GET", `/api/code-sets/${set.id}/by-group?${new URLSearchParams([["level", level], ["by", by], ["coder", coder], ["kind", kind]].filter(([, v]) => v))}`);
   const groups = data.groups;
   const codesByKey = Object.fromEntries(set.codes.map((c) => [c.key, c]));
-  const findLink = (code, value) => `#/p/${projectId}/results/find?${new URLSearchParams([["set", set.id], ["code", code], ["value", value], ["kind", kind], ["coder", coder === "best" ? "" : coder]].filter(([, v]) => v))}`;
+  const findLink = (code, value) => `#/p/${projectId}/results/find?${new URLSearchParams([["set", set.id], ["code", code], ["value", value], ["kind", kind], ["coder", coder === "human" || coder === "ai" ? coder : ""]].filter(([, v]) => v))}`;
+  const unitWord = UNIT_SHORT[level];
 
   const cards = data.codes.map((r) => {
     const code = codesByKey[r.key];
     const depth = (row) => (row.parent ? 1 + depth(r.rows.find((x) => x.value === row.parent) ?? {}) : 0);
+    const shown = usedOnly ? r.rows.filter((row) => groups.some((g) => row.cells[g.key].count)) : r.rows;
     const head = h("tr", {}, h("th", { scope: "col" }, "Category"), groups.map((g) => h("th", { scope: "col", class: "num-cell" }, g.label, h("span", { class: "n block" }, `${r.coded[g.key] ?? 0} coded`))));
-    const rows = r.rows.map((row) => h("tr", { class: `level-${depth(row)}${row.superior ? " superior" : ""}` },
+    const rows = shown.map((row) => h("tr", { class: `level-${depth(row)}${row.superior ? " superior" : ""}` },
       h("th", { scope: "row" }, h("a", { href: findLink(r.key, row.value), title: "Find these units and read them" }, row.label), row.superior ? h("span", { class: "muted small" }, " (total)") : null),
       groups.map((g) => {
         const c = row.cells[g.key];
-        return shareCell(c.share, h("span", {}, h("strong", {}, pct(c.share)), h("span", { class: "n" }, ` ${c.count}`)), `${row.label}, ${g.label}: ${c.count} of ${r.coded[g.key] ?? 0} coded units`);
+        return shareCell(c.share, h("span", {}, h("strong", {}, String(c.count)), h("span", { class: "n" }, ` ${pct(c.share)}`)), `${row.label}, ${g.label}: ${c.count} of ${r.coded[g.key] ?? 0} coded ${unitWord}`);
       })));
     const meanRow = r.means ? h("tr", { class: "mean-row" }, h("th", { scope: "row" }, "Mean"), groups.map((g) => h("td", { class: "num-cell" }, h("strong", {}, num(r.means[g.key]))))) : null;
+    const total = groups.reduce((n, g) => n + (r.coded[g.key] ?? 0), 0);
     return h("div", { class: "card" },
       h("div", { class: "row" }, h("h3", { style: "margin:0" }, r.name), h("span", { class: "spacer" }),
-        h("span", { class: "small muted" }, code?.type === "multi" ? "Several categories per unit: columns can add up to more than 100%." : "")),
-      r.rows.length || meanRow
-        ? h("div", { class: "table-wrap" }, h("table", { class: "results-table coded" }, h("thead", {}, head), h("tbody", {}, rows, meanRow)))
-        : h("p", { class: "small muted" }, "Numbers are summarised as a mean only."));
+        h("span", { class: "small muted" }, code?.type === "multi" ? "Several categories per unit: a column can add up to more than 100%." : "")),
+      !total ? h("p", { class: "small muted" }, "Not coded yet.")
+        : shown.length || meanRow
+          ? h("div", { class: "table-wrap" }, h("table", { class: "results-table coded" }, h("thead", {}, head), h("tbody", {}, rows, meanRow)))
+          : h("p", { class: "small muted" }, usedOnly ? "No category applied." : "Numbers are summarised as a mean only."));
   });
 
-  const levelSwitch = set.levels?.length > 1
-    ? field("rc-level", "Units", select("rc-level", set.levels.map((l) => [l, UNIT_SHORT[l]]), level, (v) => nav({ level: v })))
-    : null;
-  const any = groups[0]?.coded;
+  const both = coder === "both";
+  const coderSel = field("rc-coder", "Whose coding", select("rc-coder", [["both", "You and the AI, side by side"], ...CODERS], coder, (v) => nav({ coder: v, by: v === "both" ? "" : by })));
+  const bySel = field("rc-by", "Compare by", select("rc-by", GROUPINGS, both ? "" : by, (v) => nav({ by: v, coder: v && coder === "both" ? "best" : coder })));
+  const levelSel = set.levels?.length > 1 ? field("rc-level", "Units", select("rc-level", set.levels.map((l) => [l, UNIT_SHORT[l]]), level, (v) => nav({ level: v }))) : null;
+  const coded = (key) => groups.find((g) => g.key === key)?.coded ?? 0;
+  const summary = both
+    ? `${data.unitsInScope} ${unitWord} · you have coded ${coded("human")} · the AI has coded ${coded("ai")}`
+    : `${data.unitsInScope} ${unitWord} · ${groups[0]?.coded ?? 0} coded`;
+  const anyCoded = groups.some((g) => g.coded);
   fill(body, subtabs(projectId, "codes"),
     h("div", { class: "card" },
       h("div", { class: "grid-2" },
         field("rc-set", "Code set", select("rc-set", sets.map((s) => [s.id, s.name]), set.id, (v) => nav({ set: v, level: "" }))),
-        levelSwitch ?? field("rc-by", "Compare by", select("rc-by", GROUPINGS, by, (v) => nav({ by: v })))),
-      h("div", { class: "grid-2" },
-        levelSwitch ? field("rc-by", "Compare by", select("rc-by", GROUPINGS, by, (v) => nav({ by: v }))) : null,
-        field("rc-coder", "Whose coding", select("rc-coder", CODERS, coder, (v) => nav({ coder: v }))),
-        field("rc-kind", "Interactions", select("rc-kind", TYPES, kind, (v) => nav({ kind: v })))),
-      h("p", { class: "small muted" }, `Each table shows the share of coded ${UNIT_SHORT[level]} in each group with each category, with the count. A superior category's total includes its subordinate categories. Click a category to find those units and read them.`)),
-    any ? cards : h("div", { class: "card empty" }, "Nothing has been coded with this set yet (with this choice of coding)."));
+        levelSel ?? field("rc-kind", "Interactions", select("rc-kind", TYPES, kind, (v) => nav({ kind: v })))),
+      h("div", { class: "grid-2" }, coderSel, bySel),
+      levelSel ? h("div", { class: "grid-2" }, field("rc-kind", "Interactions", select("rc-kind", TYPES, kind, (v) => nav({ kind: v }))), h("div")) : null,
+      h("p", {}, h("strong", {}, summary)),
+      h("div", { class: "row" },
+        h("p", { class: "small muted", style: "margin:0; flex:1" }, `For each code: how many coded ${unitWord} have each category, and the percentage of the ${unitWord} coded with that code. ${both ? "Your coding and the AI's are shown side by side; choose “Compare by” to compare groups instead." : coder === "best" ? "Your coding is used where you coded a unit, otherwise the AI's." : ""} A superior category's total includes its subordinate categories. Click a category to read those units.`),
+        h("label", { class: "check small used-only" }, h("input", { type: "checkbox", checked: usedOnly, onchange: (e) => nav({ used: e.target.checked ? "1" : "" }) }), " Only show categories that were used"))),
+    anyCoded ? cards : h("div", { class: "card empty" },
+      h("p", {}, `Nothing in “${set.name}” has been coded yet${kind ? " in these interactions" : ""}.`),
+      h("div", { class: "row" },
+        h("a", { class: "button", href: `#/p/${projectId}/coding/hand/${set.id}` }, "Code by hand"),
+        h("a", { class: "button", href: `#/p/${projectId}/coding/ai/${set.id}` }, "AI coding"))));
 }
 
 // ---------- find & read ----------
